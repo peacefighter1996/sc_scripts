@@ -1,3 +1,7 @@
+add_executable(test_local_hasher test_local_hasher.cpp)
+target_include_directories(test_local_hasher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_local_hasher PRIVATE scout_core_lib)
+add_test(NAME local_hasher_tests COMMAND test_local_hasher)
 
 enable_testing()
 

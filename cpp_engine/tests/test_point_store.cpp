@@ -13,9 +13,9 @@ int main() {
     DataPoint p{};
     p.id = 1;
     p.server = "unittest";
-    p.x = 1.234;
-    p.y = 5.678;
-    p.z = 9.1011;
+    p.coord.x = 1.234;
+    p.coord.y = 5.678;
+    p.coord.z = 9.1011;
     p.planet = "TestPlanet";
     p.material = "Iron";
     p.location = true;
@@ -39,7 +39,9 @@ int main() {
     }
     if (points[0].id != p.id) { std::cerr << "id mismatch\n"; return 4; }
     if (points[0].server != p.server) { std::cerr << "server mismatch\n"; return 5; }
-    if (std::fabs(points[0].x - p.x) > 1e-9) { std::cerr << "x mismatch\n"; return 6; }
+    if (std::fabs(points[0].coord.x - p.coord.x) > 1e-9) { std::cerr << "x mismatch\n"; return 6; }
+    if (std::fabs(points[0].coord.y - p.coord.y) > 1e-9) { std::cerr << "y mismatch\n"; return 7; }
+    if (std::fabs(points[0].coord.z - p.coord.z) > 1e-9) { std::cerr << "z mismatch\n"; return 8; }
     if (points[0].uuid == nil_uuid) { std::cerr << "uuid not set\n"; return 7; }
 
     std::cout << "OK\n";

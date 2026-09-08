@@ -78,6 +78,22 @@ uuid uuid::generate_uuid_v4() {
     return id;
 }
 
+uuid uuid::generate_uuid_seeded(uint64_t seed) {
+    uuid id{};
+    std::mt19937_64 gen(seed);
+    std::uniform_int_distribution<uint64_t> dis;
+
+    uint64_t random_a = dis(gen) & 0x0000FFFFFFFFFFFF; // 48 bits
+    uint64_t random_b = dis(gen) & 0x0000000000000FFF;
+    uint64_t random_c = dis(gen) & 0x3FFFFFFFFFFFFFFF; // 62 bits
+    uint64_t version = 0x4; // version 4
+    uint64_t variant = 0x2; // variant 10
+
+    id.high = (random_a << 16) | (version << 12) | random_b;
+    id.low = (variant << 62) | random_c;
+    return id;
+}
+
 std::array<uint8_t, 16> uuid::to_bytes() const {
     std::array<uint8_t, 16> bytes;
     for (int i = 0; i < 8; ++i) {

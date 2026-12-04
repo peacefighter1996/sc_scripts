@@ -127,6 +127,16 @@ static const std::unordered_map<std::string, std::string> kMaterialIds = {};
 static std::chrono::system_clock::time_point now_ymdhm() {
 	return std::chrono::system_clock::now();
 }
+//helper function to convert ISO 8601 date string to Unix timestamp in milliseconds
+static uint64_t from_iso_to_unix(std::string date) {
+	std::tm tm = {};
+	std::istringstream ss(date);
+	ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
+	if (ss.fail()) {
+		return 0;
+	}
+	return static_cast<uint64_t>(std::mktime(&tm)) * 1000;
+}
 
 static std::string format_iso_datetime(const std::chrono::system_clock::time_point& tp) {
 	std::time_t t = std::chrono::system_clock::to_time_t(tp);
@@ -365,6 +375,7 @@ planets_dir(repo_root / "images" / "planets")
 
 	// Initialize datatable helper structures
 	data_table.init();
+	patch_date_table.init();
 
 	// Provide TravelLog with repository path and optional store for metadata recording
 	travel_log.set_repo_root(repo_root);
@@ -531,7 +542,11 @@ void AppState::filter_points() {
 		const bool material_match = point.material == selected_material || selected_material == "All";
 		const bool planet_match = point.planet == selected_planet;
 		const bool server_match = point.server == selected_server || selected_server == "All";
-		if (planet_match && (material_match && server_match || point.poi_type == PoiType::Location)) {
+		uint64_t point_timestamp = from_iso_to_unix(point.time_info);
+		const bool invalid_point = point_timestamp < current_patch_date; // point is invalid if its timestamp is older than the current patch date
+		if (planet_match 
+			&& (material_match && server_match || point.poi_type == PoiType::Location) 
+			&& (settings.show_invalid_points || !invalid_point || point.poi_type == PoiType::Location)) {
 			filtered_points.push_back(point);
 		}
 	}
@@ -744,6 +759,8 @@ void AppState::save_settings() {
 	out << "last_selected_planet=" << settings.last_selected_planet << '\n';
 	out << "session_export_dir=" << settings.session_export_dir << '\n';
 	out << "auto_export_session_minerals=" << (settings.auto_export_session_minerals ? "1" : "0") << '\n';
+	out << "show_invalid_points=" << (settings.show_invalid_points ? "1" : "0") << '\n';
+	out.close();
 }
 
 AppSettings AppState::load_settings(const std::filesystem::path& path) {
@@ -824,21 +841,38 @@ AppSettings AppState::load_settings(const std::filesystem::path& path) {
 		} else if (key == "auto_export_session_minerals") {
 			settings.auto_export_session_minerals = (value == "1" || value == "true");
 		}
+		else if (key == "show_invalid_points") {
+			settings.show_invalid_points = (value == "1" || value == "true");
+		}
 	}
 
 	return settings;
 
 }
 
-static std::string to_lower(std::string s) {
+void AppState::get_patch() {
+	// Implementation of get_patch() goes here
+	auto patch_records = store->load_patches();
+	if (!patch_records.empty()) {
+		// Assuming the latest patch is the one with the highest date
+		auto latest_patch = std::max_element(patch_records.begin(), patch_records.end(), [](const PatchRecord& a, const PatchRecord& b) {
+			return a.patch_date < b.patch_date;
+			});
+		if (latest_patch != patch_records.end()) {
+			current_patch_date = latest_patch->patch_date;
+		}
+	}
+}
+
+static std::string app_to_lower(std::string s) {
 	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 	return s;
 }
 
 static bool contains_case_insensitive(const std::string& text, const std::string& query) {
 	if (query.empty()) return true;
-	const auto lt = to_lower(text);
-	const auto lq = to_lower(query);
+	const auto lt = app_to_lower(text);
+	const auto lq = app_to_lower(query);
 	return lt.find(lq) != std::string::npos;
 }
 
@@ -936,7 +970,7 @@ int run_scout_app() {
 		}
 		});
 	// keep thread joinable so we can stop it cleanly on shutdown
-
+	state.get_patch();
 	state.reload_planet_data();
 	state.filter_points();
 	TimerDisplay timer_display;
@@ -959,7 +993,6 @@ int run_scout_app() {
 			const auto sleep_end = std::chrono::steady_clock::now();
 			actual_sleep = std::chrono::duration<double>(sleep_end - sleep_start).count();
 		}
-
 
 		const auto sleep_pct = kFrameTime > 0.0 ? min(100.0, (actual_sleep / kFrameTime) * 100.0) : 0.0;
 		timer_display.sleep_percent().add_sample(sleep_pct);
@@ -995,6 +1028,7 @@ int run_scout_app() {
 				if (ImGui::Button("Open Planets Editor")) {
 					state.planets_form_active = true;
 				}
+				
 
 				if (state.selected_planet_obj->has_asteroid_belt && state.selected_planet_obj->zone_type == ZoneType::CelestialBody) {
 					ImGui::Separator();
@@ -1488,10 +1522,15 @@ int run_scout_app() {
 
 			if (ImGui::BeginTabItem("Settings")) {
 				ImGui::Checkbox("Show Timings (F3)", &state.settings.show_timings);
+				ImGui::Checkbox("Show Invalid Points", &state.settings.show_invalid_points);
 				ImGui::Separator();
 				ImGui::Text("OCR Settings:");
 				ImGui::Checkbox("Auto updates new point coordinates", &state.settings.auto_update_ocr_newpoint_enabled);
 				ImGui::Checkbox("Auto updates active planet", &state.settings.ocr_feed_planet_update_enabled);
+				ImGui::Separator();
+				if (ImGui::Button("Open Patch Date Editor")) {
+					state.patch_date_form_active = true;
+				}
 				ImGui::Separator();
 				if (ImGui::Button("Import starmap data")) {
 				  // executing proceduer 
@@ -1848,8 +1887,13 @@ int run_scout_app() {
 			ImGui::End();
 		}
 
-
-
+		if (state.patch_date_form_active) {
+			state.patch_date_table.render(state);
+			if (state.patch_date_table.has_update()) {
+				state.get_patch();
+				state.filter_points();
+			}
+		}
 		timer_display.render_time_ms().stamp();
 
 		int width = 0;
@@ -2367,7 +2411,9 @@ void GetDistanceAndText(const AppState &state, const DataPoint &wp, double &dist
         double rr = state.selected_planet_obj->planet_radius_km > 0.0 ? state.selected_planet_obj->planet_radius_km : cur.altitude;
         double bearing_deg = 0.0;
         compute_bearing_distance_km_local(cur, trg, rr, bearing_deg, dist_km);
-		wp_direction_text = std::format("{:.1f} km, heading {:.1f}°", dist_km, bearing_deg);
+		std::ostringstream text;
+		text << std::fixed << std::setprecision(1) << dist_km << " km, heading " << bearing_deg << "°";
+		wp_direction_text = text.str();
     }
     else
     {
@@ -2375,9 +2421,14 @@ void GetDistanceAndText(const AppState &state, const DataPoint &wp, double &dist
 		dist_km = length(dp);
 		if (include_velocity) {
 			double velocity = length(state.velocity);
-			wp_direction_text = std::format("{:.1f} km, x={:.1f}, y={:.1f}, z={:.1f}\nVelocity: {:.1f} dx={:.1f}, dy={:.1f}, dz={:.1f}", dist_km, dp.x, dp.y, dp.z, velocity, state.velocity.x, state.velocity.y, state.velocity.z);
+			std::ostringstream text;
+			text << std::fixed << std::setprecision(1) << dist_km << " km, x=" << dp.x << ", y=" << dp.y << ", z=" << dp.z
+				<< "\nVelocity: " << velocity << " dx=" << state.velocity.x << ", dy=" << state.velocity.y << ", dz=" << state.velocity.z;
+			wp_direction_text = text.str();
 		} else {
-			wp_direction_text = std::format("{:.1f} km, x={:.1f}, y={:.1f}, z={:.1f}", dist_km, dp.x, dp.y, dp.z);
+			std::ostringstream text;
+			text << std::fixed << std::setprecision(1) << dist_km << " km, x=" << dp.x << ", y=" << dp.y << ", z=" << dp.z;
+			wp_direction_text = text.str();
 		}
     }
 }

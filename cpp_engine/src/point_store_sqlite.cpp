@@ -1123,6 +1123,66 @@ bool SqliteStore::delete_point_by_id(int id) {
 	return rc == SQLITE_DONE || rc == SQLITE_ROW;
 }
 
+std::vector<PatchRecord> SqliteStore::load_patches() {
+	std::vector<PatchRecord> patches;
+	if (!db_handle_) return patches;
+
+	sqlite3_stmt* stmt = nullptr;
+	const char* sql = "SELECT id, guid, name, patch_date, description FROM patches ORDER BY patch_date DESC, id DESC;";
+	if (sqlite3_prepare_v2(db_handle_, sql, -1, &stmt, nullptr) != SQLITE_OK) return patches;
+
+	while (sqlite3_step(stmt) == SQLITE_ROW) {
+		PatchRecord patch;
+		patch.id = sqlite3_column_int(stmt, 0);
+		const auto* guid = sqlite3_column_text(stmt, 1);
+		const auto* name = sqlite3_column_text(stmt, 2);
+		patch.guid = guid ? reinterpret_cast<const char*>(guid) : "";
+		patch.name = name ? reinterpret_cast<const char*>(name) : "";
+		patch.patch_date = sqlite3_column_int64(stmt, 3);
+		const auto* description = sqlite3_column_text(stmt, 4);
+		patch.description = description ? reinterpret_cast<const char*>(description) : "";
+		patches.push_back(std::move(patch));
+	}
+	sqlite3_finalize(stmt);
+	return patches;
+}
+
+bool SqliteStore::save_patches(std::vector<PatchRecord>& patches) {
+	if (!db_handle_ || !exec_sql(db_handle_, "BEGIN IMMEDIATE TRANSACTION;")) return false;
+	std::vector<int> original_ids;
+	original_ids.reserve(patches.size());
+	for (const auto& patch : patches) original_ids.push_back(patch.id);
+
+	auto rollback = [&]() {
+		exec_sql(db_handle_, "ROLLBACK;");
+		for (size_t i = 0; i < patches.size(); ++i) patches[i].id = original_ids[i];
+		return false;
+	};
+	if (!exec_sql(db_handle_, "DELETE FROM patches;")) return rollback();
+
+	for (auto& patch : patches) {
+		if (patch.guid.empty()) patch.guid = uuid::generate_uuid_v4().to_string();
+		const bool has_id = patch.id > 0;
+		const char* sql_with_id = "INSERT INTO patches(id, guid, name, patch_date, description) VALUES(?, ?, ?, ?, ?);";
+		const char* sql_without_id = "INSERT INTO patches(guid, name, patch_date, description) VALUES(?, ?, ?, ?);";
+		sqlite3_stmt* stmt = nullptr;
+		if (sqlite3_prepare_v2(db_handle_, has_id ? sql_with_id : sql_without_id, -1, &stmt, nullptr) != SQLITE_OK) return rollback();
+		int bind_index = 1;
+		if (has_id) sqlite3_bind_int(stmt, bind_index++, patch.id);
+		sqlite3_bind_text(stmt, bind_index++, patch.guid.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, bind_index++, patch.name.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(stmt, bind_index++, patch.patch_date);
+		sqlite3_bind_text(stmt, bind_index, patch.description.c_str(), -1, SQLITE_TRANSIENT);
+		const int rc = sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		if (rc != SQLITE_DONE) return rollback();
+		if (!has_id) patch.id = static_cast<int>(sqlite3_last_insert_rowid(db_handle_));
+	}
+
+	if (!exec_sql(db_handle_, "COMMIT;")) return rollback();
+	return true;
+}
+
 bool SqliteStore::set_zone_last_display_mode(const int zone_id, int mode) {
 	if (!db_handle_) return false;
 	const char* up = "UPDATE zones SET last_display_mode = ? WHERE id = ?;";

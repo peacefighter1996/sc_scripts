@@ -106,7 +106,10 @@ if(SCOUT_BUILD_APP)
 	target_sources(scout_engine PRIVATE src/scout_app.cpp src/scout_engine.cpp src/timer_footer_renderer.cpp)
 
 	# SQLite3 for local storage: prefer vendored SQLite under project; ensure core lib can compile and app links runtime deps
-	set(_base_libs imgui glfw opengl32 gdiplus cpr::cpr ixwebsocket::ixwebsocket)
+	set(_base_libs imgui glfw opengl32 gdiplus cpr::cpr)
+	if(TARGET ixwebsocket::ixwebsocket)
+		list(APPEND _base_libs ixwebsocket::ixwebsocket)
+	endif()
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")
 		message(STATUS "Using vendored SQLite at ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")
 		target_include_directories(scout_core_lib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")

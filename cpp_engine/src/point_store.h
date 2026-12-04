@@ -17,6 +17,14 @@ struct ChangeEvent {
     std::optional<int64_t> applied_ts;
 };
 
+struct PatchRecord {
+    int id{};
+    std::string guid;
+    std::string name;
+    int64_t patch_date{}; // Unix epoch milliseconds
+    std::string description;
+};
+
 struct IStore {
     virtual ~IStore() = default;
     virtual std::vector<DataPoint> load_points() = 0;
@@ -31,6 +39,8 @@ struct IStore {
     virtual DataPoint get_datapoint(int id) = 0;
     virtual bool delete_point_by_id(int id) = 0;
     virtual bool set_zone_last_display_mode(int zone_id, int last_display_mode) = 0;
+    virtual std::vector<PatchRecord> load_patches() { return {}; }
+    virtual bool save_patches(std::vector<PatchRecord>&) { return false; }
 };
 
 struct import_json_datapoints_result {

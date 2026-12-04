@@ -4,12 +4,13 @@
 #include <utility>
 #include <cstddef>
 #include "scout_core.h"
+#include "point_store.h"
 
 struct AppState; // forward
 
-class DataTable {
+class PointDataTable {
 public:
-    DataTable();
+    PointDataTable();
     // Render the datatable UI and manage in-memory edits
     void render(AppState& state);
 
@@ -46,4 +47,19 @@ private:
     std::vector<const char*> servers;
     std::vector<const char*> planets;
     // No per-cell label cache when using ImGui PushID per-row
+};
+
+class PatchDateTable {
+public:
+    PatchDateTable();
+    void render(AppState& state);
+    void init();
+    bool has_update();
+private:
+    std::vector<PatchRecord> patches;
+    std::vector<std::string> date_inputs;
+    bool loaded{false};
+    bool data_dirty{false};
+    bool data_saved{ false };
+    std::string save_message;
 };

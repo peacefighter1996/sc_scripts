@@ -7,12 +7,13 @@
 #include <cstring>
 #include <memory>
 #include <sstream>
+#include <ctime>
 
-DataTable::DataTable() {
+PointDataTable::PointDataTable() {
 	init();
 }
 
-void DataTable::init() {
+void PointDataTable::init() {
 	filters.clear();
 	filters.resize(15);
 	sort_column = "id";
@@ -90,7 +91,7 @@ static double angular_error_deg_for_max_drift(double distance_km, double max_dri
 	return ang;
 }
 
-void DataTable::render(AppState& state) {
+void PointDataTable::render(AppState& state) {
 	ImGui::Begin("Datatable", &state.data_form_active);
 			// Editable table for DataPoint entries
 	static bool data_dirty = false;
@@ -804,3 +805,187 @@ void DataTable::render(AppState& state) {
 	ImGui::Text("%s", save_message.c_str());
 	ImGui::End();
 }
+
+static bool parse_patch_date(const std::string& value, int64_t& timestamp_ms) {
+	// Expecting format YYYY-MM-DDTHH:MM:SS
+	if (!(value.size() == 20 || value.size() == 23 || value.size() == 22) || value[4] != '-' || value[7] != '-' || value[10] != 'T' || value[13] != ':' || value[16] != ':') return false;
+	for (size_t i = 0; i < value.size(); ++i) {
+		if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i==19) continue;
+		if (value[i] < '0' || value[i] > '9') {
+			return false;
+		}
+	}
+	const int year = std::stoi(value.substr(0, 4));
+	const int month = std::stoi(value.substr(5, 2));
+	const int day = std::stoi(value.substr(8, 2));
+	const int hour = std::stoi(value.substr(11, 2));
+	const int minute = std::stoi(value.substr(14, 2));
+	const int second = std::stoi(value.substr(17, 2));
+	if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+
+	std::tm local_date{};
+	local_date.tm_year = year - 1900;
+	local_date.tm_mon = month - 1;
+	local_date.tm_mday = day;
+	local_date.tm_hour = hour;
+	local_date.tm_min = minute;
+	local_date.tm_sec = second;
+	local_date.tm_isdst = -1;
+	const std::time_t seconds = std::mktime(&local_date);
+	if (seconds == static_cast<std::time_t>(-1) || local_date.tm_year != year - 1900 || local_date.tm_mon != month - 1 || local_date.tm_mday != day || local_date.tm_hour != hour || local_date.tm_min != minute || local_date.tm_sec != second) return false;
+	timestamp_ms = static_cast<int64_t>(seconds) * 1000;
+	return true;
+}
+
+static std::string unix_to_iso(int64_t timestamp_ms) {
+	const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
+	std::tm local_date{};
+#ifdef _WIN32
+	if (localtime_s(&local_date, &seconds) != 0) return {};
+#else
+	if (!localtime_r(&seconds, &local_date)) return {};
+#endif
+	char buffer[24]{};
+	if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &local_date) == 0) return {};
+	return buffer;
+}
+
+static bool input_patch_text(const char* label, std::string& value, size_t capacity, bool multiline = false) {
+	std::vector<char> buffer(std::max(capacity, value.size() + 1), '\0');
+	std::copy(value.begin(), value.end(), buffer.begin());
+	const bool changed = multiline
+		? ImGui::InputTextMultiline(label, buffer.data(), buffer.size(), ImVec2(-FLT_MIN, 52.0f))
+		: ImGui::InputText(label, buffer.data(), buffer.size());
+	if (changed) value.assign(buffer.data());
+	return changed;
+}
+
+PatchDateTable::PatchDateTable() {
+	init();
+}
+
+void PatchDateTable::init() {
+	patches.clear();
+	date_inputs.clear();
+	loaded = false;
+	data_dirty = false;
+	save_message.clear();
+}
+
+void PatchDateTable::render(AppState& state) {
+	data_saved = false;
+	
+
+	ImGui::Begin("Patch Date Editor", &state.patch_date_form_active);
+	ImGui::TextWrapped("Manage patch release dates and notes. Dates are entered in local time; changes are saved to the patch history table.");
+	ImGui::Separator();
+
+	auto reload = [&]() {
+		patches = state.store ? state.store->load_patches() : std::vector<PatchRecord>{};
+		date_inputs.clear();
+		date_inputs.reserve(patches.size());
+		for (const auto& patch : patches) date_inputs.push_back(unix_to_iso(patch.patch_date));
+		loaded = true;
+		data_dirty = false;
+		save_message = state.store ? "Reloaded" : "Storage is unavailable";
+	};
+	if (!loaded && state.store) reload();
+	if (!state.store) {
+		ImGui::TextDisabled("Patch editing requires an initialized database store.");
+		if (ImGui::Button("Close")) state.patch_date_form_active = false;
+		ImGui::End();
+		return;
+	}
+
+	if (ImGui::BeginTable("PatchDateTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp)) {
+		ImGui::TableSetupColumn("Patch", ImGuiTableColumnFlags_WidthFixed, 140.0f);
+		ImGui::TableSetupColumn("Date (YYYY-MM-DDTHH:MM:SS)", ImGuiTableColumnFlags_WidthFixed, 160.0f);
+		ImGui::TableSetupColumn("Description");
+		ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthFixed, 70.0f);
+		ImGui::TableHeadersRow();
+
+		std::vector<size_t> rows_to_remove;
+		for (size_t i = 0; i < patches.size(); ++i) {
+			PatchRecord& patch = patches[i];
+			ImGui::PushID(static_cast<int>(i));
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
+			ImGui::PushItemWidth(-FLT_MIN);
+			if (input_patch_text("##patch_name", patch.name, 128)) data_dirty = true;
+			ImGui::PopItemWidth();
+			ImGui::TableSetColumnIndex(1);
+			char date_buffer[24]{};
+			std::strncpy(date_buffer, date_inputs[i].c_str(), sizeof(date_buffer) - 1);
+			ImGui::PushItemWidth(-FLT_MIN);
+			if (ImGui::InputText("##patch_date", date_buffer, sizeof(date_buffer))) {
+				date_inputs[i] = date_buffer;
+				data_dirty = true;
+			}
+			ImGui::PopItemWidth();
+			int64_t parsed_date = 0;
+			if (!parse_patch_date(date_inputs[i], parsed_date)) ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "Invalid date");
+			else patch.patch_date = parsed_date;
+			ImGui::TableSetColumnIndex(2);
+			ImGui::PushItemWidth(-FLT_MIN);
+			if (input_patch_text("##patch_description", patch.description, 2048, true)) data_dirty = true;
+			ImGui::PopItemWidth();
+			ImGui::TableSetColumnIndex(3);
+			ImGui::PushItemWidth(-FLT_MIN);
+			if (ImGui::SmallButton("Delete")) {
+				rows_to_remove.push_back(i);
+				data_dirty = true;
+			}
+			ImGui::PopItemWidth();
+			ImGui::PopID();
+		}
+		for (auto it = rows_to_remove.rbegin(); it != rows_to_remove.rend(); ++it) {
+			patches.erase(patches.begin() + static_cast<std::ptrdiff_t>(*it));
+			date_inputs.erase(date_inputs.begin() + static_cast<std::ptrdiff_t>(*it));
+		}
+		ImGui::EndTable();
+	}
+
+	if (ImGui::Button("Add Patch")) {
+		PatchRecord patch;
+		patch.guid = uuid::generate_uuid_v4().to_string();
+		patches.insert(patches.begin(), std::move(patch));
+		date_inputs.insert(date_inputs.begin(), unix_to_iso(static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count())));
+		data_dirty = true;
+	}
+	ImGui::SameLine();
+	if (!data_dirty) ImGui::BeginDisabled();
+	bool prev_data_dirty = data_dirty;
+	if (ImGui::Button("Save Changes")) {
+		bool valid_dates = true;
+		for (size_t i = 0; i < patches.size(); ++i) {
+			if (!parse_patch_date(date_inputs[i], patches[i].patch_date)) {
+				valid_dates = false;
+				break;
+			}
+		}
+		if (!valid_dates) {
+			save_message = "Fix invalid dates before saving";
+		} else if (state.store->save_patches(patches)) {
+			data_dirty = false;
+			data_saved = true;
+			save_message = "Saved successfully";
+		} else {
+			save_message = "Save failed";
+		}
+	}
+	if (!data_dirty && !prev_data_dirty) ImGui::EndDisabled();
+	ImGui::SameLine();
+	if (ImGui::Button("Reload Data")) reload();
+	ImGui::SameLine();
+	ImGui::TextUnformatted(save_message.c_str());
+	if (data_dirty) ImGui::SameLine();
+	if (data_dirty) ImGui::TextDisabled("Unsaved changes");
+
+	ImGui::End();
+}
+
+
+bool PatchDateTable::has_update() {
+	return data_saved;
+}
+

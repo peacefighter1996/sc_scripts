@@ -37,6 +37,8 @@ struct AppSettings {
 	bool auto_update_ocr_newpoint_enabled{ true };
 	bool ocr_feed_planet_update_enabled{ true };
 	bool auto_export_session_minerals{ true };
+	// show points that are no longer valid due to patch changes (e.g., old mineral points that are no longer valid after a patch update)
+	bool show_invalid_points{ false };
 
 	// Last used export file path (persisted to settings.ini)
 	std::string last_export_path;
@@ -80,7 +82,8 @@ struct AppState {
 	std::filesystem::path planets_dir;
 
 	DisplayMode display_mode;
-	DataTable data_table;
+	PointDataTable data_table;
+	PatchDateTable patch_date_table;
 
 	std::vector<DataPoint> points;
 	// Points used specifically for the datatable view (after column filters and sorting)
@@ -135,6 +138,7 @@ struct AppState {
 	GLuint loaded_texture_id{ 0 };
 	//std::unordered_map<std::string, GLuint> texture_cache;
 	std::optional<std::string> hovered_text;
+	uint64_t current_patch_date{ 0 };
 
 	// Map interaction/cameras
 	// Camera2D camera2d;
@@ -144,6 +148,7 @@ struct AppState {
 
 	bool data_form_active{ false };
 	bool planets_form_active{ false };
+	bool patch_date_form_active{ false };
 	std::chrono::steady_clock::time_point last_location_toggle{ std::chrono::steady_clock::now() };
 
 	// Travel Log (separate from the main data system)
@@ -179,6 +184,7 @@ struct AppState {
 	void reload_planet_catalog();
 
 	void filter_points() ;
+	void get_patch();
 
 	GLuint get_texture_for_selected_planet();
 

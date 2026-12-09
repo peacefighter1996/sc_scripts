@@ -1,4 +1,5 @@
 #include "travel_log.h"
+#include "time_conversion.h"
 
 #include <cmath>
 #include <chrono>
@@ -213,8 +214,8 @@ void TravelLog::start(const std::string& zone_name, ZoneType zone_type, std::str
     locked_ = false;
     tracked_points_.clear();
     next_id_ = 1;
-    start_time_s_ = 0.0;
-    last_time_s_ = 0.0;
+    start_time_ms_ = int64_t(0);
+    last_time_ms_ = int64_t(0);
     last_speed_mps_ = 0.0;
     last_pos_ = { 0.0, 0.0, 0.0 };
     qt_exceed_start_ = std::chrono::steady_clock::time_point();
@@ -227,8 +228,8 @@ void TravelLog::restart() {
 	// continue from current position but reset tracking state (e.g., after QT lock or zone transition)
     
     next_id_ = 1;
-    start_time_s_ = 0.0;
-    last_time_s_ = 0.0;
+    start_time_ms_ = int64_t(0);
+    last_time_ms_ = int64_t(0);
     last_speed_mps_ = 0.0;
 	last_pos_ = { 0.0, 0.0, 0.0 };
     qt_exceed_start_ = std::chrono::steady_clock::time_point();
@@ -283,7 +284,7 @@ bool TravelLog::feed_measurement(const double x, const double y, const double z,
         }
 
         if (travel_log_file_name.empty()) {
-            travel_log_file_name = ("travel_log_" + iso_time_from_epoch_s(now_s) + ".json");
+            travel_log_file_name = ("travel_log_" + time_conversion::format_filename_datetimestamp(static_cast<int64_t>(now_s * 1000), true) + ".json");
 			// replace : with _ for file system safety
 			travel_log_file_name = std::regex_replace(travel_log_file_name, std::regex(":"), "_");
 		}
@@ -293,17 +294,17 @@ bool TravelLog::feed_measurement(const double x, const double y, const double z,
                 DataPoint p{};
                 p.id = next_id_++;
                 p.coord.x = kf_x_[0]; p.coord.y = kf_x_[1]; p.coord.z = kf_x_[2];
-                p.time_info = iso_time_from_epoch_s(now_s);
+                p.time_info = static_cast<int64_t>(now_s * 1000);
                 tracked_points_.push_back(p);
 				last_point_ = &tracked_points_.back();
-                start_time_s_ = now_s;
-                last_time_s_ = now_s;
+                start_time_ms_ = now_s;
+                last_time_ms_ = now_s;
                 last_pos_ = p.coord;
                 last_speed_mps_ = 0.0;
                 return true;
             }
             // if inside core zone, do not add but keep filter initialized
-            last_time_s_ = now_s;
+            last_time_ms_ = now_s;
             //last_x_ = x; last_y_ = y; last_z_ = z;
 			last_pos_ = pos;
             return false;
@@ -334,8 +335,8 @@ bool TravelLog::feed_measurement(const double x, const double y, const double z,
 
     const Vector3 filtered_distance = filtered_pos - last_pos_;
 	const double dist_km = length(filtered_distance);
-
-	const DataPoint& last_point = tracked_points_.empty() ? DataPoint{} : *last_point_;
+    if (last_point_ == nullptr) return false;
+	const DataPoint& last_point = tracked_points_.empty() || last_point_ == nullptr ? DataPoint{} : *last_point_;
 
 	const Vector3 last_delta = filtered_pos - last_point.coord;
     const double dist_km_lastnode = length(last_delta);
@@ -369,7 +370,7 @@ bool TravelLog::feed_measurement(const double x, const double y, const double z,
 
     if (reject) {
         last_speed_mps_ = speed_mps;
-        last_time_s_ = now_s;
+        last_time_ms_ = now_s;
         last_pos_ = filtered_pos;
         last_kf_time_s_ = now_s;
         return false;
@@ -378,11 +379,11 @@ bool TravelLog::feed_measurement(const double x, const double y, const double z,
     DataPoint p{};
     p.id = next_id_++;
 	p.coord = filtered_pos;
-    p.time_info = iso_time_from_epoch_s(now_s);
+    p.time_info = static_cast<int64_t>(now_s * 1000);
     tracked_points_.push_back(p);
     last_point_ = &tracked_points_.back();
     last_speed_mps_ = speed_mps;
-    last_time_s_ = now_s;
+    last_time_ms_ = now_s;
     last_pos_ = filtered_pos;
     last_kf_time_s_ = now_s;
     return true;
@@ -397,35 +398,6 @@ const std::vector<DataPoint>& TravelLog::get_tracked_points() const {
 std::vector<DataPoint> TravelLog::get_tracked_points_copy() const {
     std::lock_guard<std::mutex> lk(mutex_);
     return tracked_points_;
-}
-
-std::string TravelLog::iso_time_from_epoch_s(double epoch_s) const {
-    std::time_t t = static_cast<std::time_t>(std::floor(epoch_s));
-    std::tm tm;
-#ifdef _WIN32
-    gmtime_s(&tm, &t);
-#else
-    gmtime_r(&t, &tm);
-#endif
-    char buf[64];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
-    return std::string(buf);
-}
-
-// Minimal ISO time parser (expects UTC 'Z' suffix) returning epoch seconds
-static double parse_iso_time_to_epoch_s(const std::string& iso) {
-    if (iso.empty()) return 0.0;
-    std::tm tm{};
-    std::istringstream ss(iso);
-    ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
-    if (ss.fail()) return 0.0;
-#ifdef _WIN32
-    time_t t = _mkgmtime(&tm);
-#else
-    time_t t = timegm(&tm);
-#endif
-    if (t == -1) return 0.0;
-    return static_cast<double>(t);
 }
 
 static inline std::string trim_str(const std::string& s) {
@@ -447,8 +419,8 @@ void TravelLog::persist_locked(const std::filesystem::path& full_path) {
 
     out << "{\n";
     out << "  \"zone\": \"" << zone_name_ << "\",\n";
-    std::string start_iso = tracked_points_.empty() ? std::string() : tracked_points_.front().time_info;
-    std::string end_iso = tracked_points_.empty() ? std::string() : tracked_points_.back().time_info;
+    std::string start_iso = tracked_points_.empty() ? std::string() : time_conversion::format_iso_datetime(tracked_points_.front().time_info);
+    std::string end_iso = tracked_points_.empty() ? std::string() : time_conversion::format_iso_datetime(tracked_points_.back().time_info);
 	out << "  \"server\": \"" << server_ << "\",\n";
     out << "  \"start\": \"" << start_iso << "\",\n";
     out << "  \"end\": \"" << end_iso << "\",\n";
@@ -456,7 +428,7 @@ void TravelLog::persist_locked(const std::filesystem::path& full_path) {
     out << "  \"points\": [\n";
     for (size_t i = 0; i < tracked_points_.size(); ++i) {
         const auto& p = tracked_points_[i];
-        out << "    { \"x\": " << p.coord.x << ", \"y\": " << p.coord.y << ", \"z\": " << p.coord.z << ", \"time\": \"" << p.time_info << "\" }";
+        out << "    { \"x\": " << p.coord.x << ", \"y\": " << p.coord.y << ", \"z\": " << p.coord.z << ", \"time\": \"" << time_conversion::format_iso_datetime(p.time_info) << "\" }";
         if (i + 1 < tracked_points_.size()) out << ",\n"; else out << "\n";
     }
     out << "  ]\n";
@@ -471,7 +443,7 @@ void TravelLog::persist_locked(const std::filesystem::path& full_path) {
         ChangeEvent ev;
 		ev.change_id = uuid::generate_uuid_v4();
         ev.node_id = "local";
-        ev.created_ts = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+        ev.created_ts = time_conversion::now_epoch_milliseconds();
         ev.op = "travel_log";
         ev.payload_json = "{\"zone\": \"" + zone_name_ + "\", \"file\": \"" + std::string(std::filesystem::relative(full_path, repo_root_).generic_string()) + "\", \"start\": \"" + start_iso + "\", \"end\": \"" + end_iso + "\", \"count\": " + std::to_string(tracked_points_.size()) + "}";
         ev.recordid.reset();
@@ -526,6 +498,7 @@ bool TravelLog::load_from_file_locked(const std::filesystem::path& full_path) {
         std::string timestr;
         // parse time string if present
         size_t tpos = obj.find("\"time\"");
+        // parse if present from "time": "<value>"
         if (tpos != std::string::npos) {
             size_t colon = obj.find(':', tpos);
             if (colon != std::string::npos) {
@@ -538,7 +511,6 @@ bool TravelLog::load_from_file_locked(const std::filesystem::path& full_path) {
                 }
             }
         }
-
         if (!parse_num("x", x)) { pos = obj_end + 1; continue; }
         if (!parse_num("y", y)) { pos = obj_end + 1; continue; }
         if (!parse_num("z", z)) { pos = obj_end + 1; continue; }
@@ -546,7 +518,7 @@ bool TravelLog::load_from_file_locked(const std::filesystem::path& full_path) {
         DataPoint p{};
         p.id = next_id_++;
         p.coord.x = x; p.coord.y = y; p.coord.z = z;
-        p.time_info = timestr;
+        p.time_info = time_conversion::parse_iso_datetime_to_epoch_milliseconds(timestr).value_or(0);
         p.server = server_;
         p.planet = zone_name_;
 
@@ -557,8 +529,8 @@ bool TravelLog::load_from_file_locked(const std::filesystem::path& full_path) {
 
     if (!tracked_points_.empty()) {
         // set timing and last state from loaded data
-        start_time_s_ = parse_iso_time_to_epoch_s(tracked_points_.front().time_info);
-        last_time_s_ = parse_iso_time_to_epoch_s(tracked_points_.back().time_info);
+        start_time_ms_ = tracked_points_.front().time_info;
+        last_time_ms_ = tracked_points_.back().time_info;
         last_pos_ = tracked_points_.back().coord;
         last_speed_mps_ = 0.0;
     }

@@ -20,6 +20,7 @@ set(SCOUT_ENGINE_SOURCES
     src/point_store_sqlite.cpp
     src/sync_service.cpp
     src/travel_log.cpp
+    src/time_conversion.cpp
 	src/uuid.cpp
 	src/local_hasher.cpp
 	src/json_exchange_datapoint.cpp

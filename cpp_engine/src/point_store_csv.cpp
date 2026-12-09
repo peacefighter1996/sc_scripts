@@ -411,7 +411,8 @@ std::vector<DataPoint> load_points(const std::filesystem::path& csv_path) {
                     }
                 }
             }
-            point.time_info = row.size() >= 13 && header_indices[12] >= 0 ? trim(row[header_indices[12]]) : std::string{};
+            auto t = row.size() >= 13 && header_indices[12] >= 0 ? time_conversion::parse_iso_datetime_to_epoch_milliseconds(trim(row[header_indices[12]])) : std::nullopt;
+            point.time_info = t ? *t : 0;
             point.qt_persistent = row.size() >= 14 && header_indices[13] >= 0 ? (to_lower(trim(row[header_indices[13]])) == "1" || to_lower(trim(row[header_indices[13]])) == "true") : false;
             const auto material = to_lower(point.material);
             point.location = material == "location" || material == "cave";
@@ -440,6 +441,13 @@ bool append_point_csv(const std::filesystem::path& csv_path, const DataPoint& po
         out << "recordid,uuid,server,x,y,z,planet,material,quality_min,quality_max,note,poi_type,poi_subtype,poi_time,qt_persistent\n";
     }
 
+    print_csv_point(out, point);
+
+    return true;
+}
+
+inline void print_csv_point(std::ofstream &out, const DataPoint &point)
+{
     out << point.id << ','
         << csv_escape(point.uuid.to_string()) << ','
         << csv_escape(point.server) << ','
@@ -452,14 +460,11 @@ bool append_point_csv(const std::filesystem::path& csv_path, const DataPoint& po
         << std::setprecision(15) << point.quality_max << ','
         << csv_escape(point.note) << ','
         << csv_escape(poi_type_name(point.poi_type)) << ','
-        << csv_escape(poi_subtype_name(point.subtype)) << ',' 
-        << csv_escape(point.time_info) << ','
+        << csv_escape(poi_subtype_name(point.subtype)) << ','
+        << csv_escape(time_conversion::format_iso_datetime(point.time_info)) << ','
         << (point.qt_persistent ? 1 : 0)
         << '\n';
-
-    return true;
 }
-
 
 // Overwrite the CSV with the provided points vector. Matches append_point header/order.
 bool write_points_csv(const std::filesystem::path& csv_path, const std::vector<DataPoint>& points) {
@@ -476,22 +481,7 @@ bool write_points_csv(const std::filesystem::path& csv_path, const std::vector<D
 
     out << "recordid,uuid,server,x,y,z,planet,material,quality_min,quality_max,note,poi_type,poi_subtype,poi_time,qt_persistent\n";
     for (const auto& point : points) {
-        out << point.id << ','
-            << csv_escape(point.uuid.to_string()) << ','
-            << csv_escape(point.server) << ','
-            << std::setprecision(15) << point.coord.x << ','
-            << std::setprecision(15) << point.coord.y << ','
-            << std::setprecision(15) << point.coord.z << ','
-            << csv_escape(point.planet) << ','
-            << csv_escape(point.material) << ','
-            << std::setprecision(15) << point.quality_min << ','
-            << std::setprecision(15) << point.quality_max << ','
-            << csv_escape(point.note) << ','
-            << csv_escape(poi_type_name(point.poi_type)) << ','
-            << csv_escape(poi_subtype_name(point.subtype)) << ','
-            << csv_escape(point.time_info) << ','
-            << (point.qt_persistent ? 1 : 0)
-            << '\n';
+        print_csv_point(out, point);
     }
 
     return true;

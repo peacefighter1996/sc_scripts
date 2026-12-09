@@ -1,6 +1,7 @@
 #include "point_store_sqlite.h"
 #include "point_store_csv.h"
 #include "local_hasher.h"
+#include "time_conversion.h"
 
 #include <sqlite3.h>
 #include <iostream>
@@ -89,7 +90,7 @@ std::string SqliteStore::data_point_to_json(const DataPoint& p) {
 	ss << "\"subtype\":" << static_cast<int>(p.subtype) << ",";
 	ss << "\"poi_type\":" << static_cast<int>(p.poi_type) << ",";
 	ss << "\"qt_persistent\":" << (p.qt_persistent ? 1 : 0) << ",";
-	ss << "\"time_info\":\"" << esc(p.time_info) << "\"";
+	ss << "\"time_info\":\"" << time_conversion::format_iso_datetime(p.time_info) << "\"";
 	ss << "}";
 	return ss.str();
 }
@@ -500,7 +501,7 @@ std::vector<DataPoint> SqliteStore::load_points() {
 		p.note = t9 ? reinterpret_cast<const char*>(t9) : std::string();
 		p.poi_type = static_cast<PoiType>(sqlite3_column_int(stmt, 11));
 		const unsigned char* t11 = sqlite3_column_text(stmt, 12);
-		p.time_info = t11 ? reinterpret_cast<const char*>(t11) : std::string();
+		p.time_info = time_conversion::parse_iso_datetime_to_epoch_milliseconds(t11 ? reinterpret_cast<const char*>(t11) : std::string()).value_or(0);
 		// columns 13/14 are last_modified_ts/last_modified_node (ignored here)
 		// guid (blob/text) at column 15
 		const void* bg = sqlite3_column_blob(stmt, 13);
@@ -531,7 +532,7 @@ bool SqliteStore::push_change_event(const ChangeEvent& ev) {
 	sqlite3_bind_text(ins, 1, ev.change_id.c_str(), -1, SQLITE_TRANSIENT);
 	sqlite3_bind_text(ins, 2, ev.node_id.c_str(), -1, SQLITE_TRANSIENT);
 	if (ev.seq.has_value()) sqlite3_bind_int64(ins, 3, static_cast<sqlite3_int64>(ev.seq.value())); else sqlite3_bind_null(ins, 3);
-	if (ev.created_ts != 0) sqlite3_bind_int64(ins, 4, static_cast<sqlite3_int64>(ev.created_ts)); else sqlite3_bind_int64(ins, 4, static_cast<sqlite3_int64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
+	if (ev.created_ts != 0) sqlite3_bind_int64(ins, 4, static_cast<sqlite3_int64>(ev.created_ts)); else sqlite3_bind_int64(ins, 4, static_cast<sqlite3_int64>(time_conversion::now_epoch_milliseconds()));
 	sqlite3_bind_text(ins, 5, ev.op.c_str(), -1, SQLITE_TRANSIENT);
 	if (ev.recordid.has_value()) sqlite3_bind_int(ins, 6, ev.recordid.value()); else sqlite3_bind_null(ins, 6);
 	if (!ev.payload_json.empty()) sqlite3_bind_text(ins, 7, ev.payload_json.c_str(), -1, SQLITE_TRANSIENT); else sqlite3_bind_null(ins, 7);
@@ -564,8 +565,8 @@ bool SqliteStore::append_point(DataPoint& p, uuid* out_change_id) {
 	sqlite3_bind_int(ins, 9, p.quality_max);
 	sqlite3_bind_text(ins, 10, p.note.c_str(), -1, SQLITE_TRANSIENT);
 	sqlite3_bind_int(ins, 11, static_cast<int>(p.poi_type));
-	sqlite3_bind_text(ins, 12, p.time_info.c_str(), -1, SQLITE_TRANSIENT);
-	const int64_t now_ms = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+	sqlite3_bind_text(ins, 12,  time_conversion::format_iso_datetime(p.time_info).c_str(), -1, SQLITE_TRANSIENT);
+	const int64_t now_ms = time_conversion::now_epoch_milliseconds();
 	sqlite3_bind_int64(ins, 13, static_cast<sqlite3_int64>(now_ms));
 	sqlite3_bind_text(ins, 14, node_id_.c_str(), -1, SQLITE_TRANSIENT);
 	auto guid_blob = p.uuid;
@@ -839,7 +840,7 @@ std::vector<DataPoint> SqliteStore::load_points(const std::string& zone_name, co
 		p.note = t9 ? reinterpret_cast<const char*>(t9) : std::string();
 		p.poi_type = static_cast<PoiType>(sqlite3_column_int(stmt, 11));
 		const unsigned char* t11 = sqlite3_column_text(stmt, 12);
-		p.time_info = t11 ? reinterpret_cast<const char*>(t11) : std::string();
+		p.time_info =  t11 ? time_conversion::parse_iso_datetime_to_epoch_milliseconds(reinterpret_cast<const char*>(t11)).value_or(int64_t{0}) : int64_t{0};
 		// columns 13/14 are last_modified_ts/last_modified_node (ignored here)
 		// guid (blob/text) at column 15
 		const void* bg = sqlite3_column_blob(stmt, 13);
@@ -879,7 +880,7 @@ bool SqliteStore::overwrite_points(const std::vector<DataPoint>& points) {
 		return false;
 	}
 
-	const int64_t now_ms = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+	const int64_t now_ms = time_conversion::now_epoch_milliseconds();
 
 	for (const auto& p : points) {
 		sqlite3_bind_int(ins, 1, p.id);
@@ -894,7 +895,7 @@ bool SqliteStore::overwrite_points(const std::vector<DataPoint>& points) {
 		sqlite3_bind_int(ins, 10, p.quality_max);
 		sqlite3_bind_text(ins, 11, p.note.c_str(), -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int(ins, 12, static_cast<int>(p.poi_type));
-		sqlite3_bind_text(ins, 13, p.time_info.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(ins, 13, time_conversion::format_iso_datetime(p.time_info).c_str(), -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int64(ins, 14, static_cast<sqlite3_int64>(now_ms));
 		sqlite3_bind_text(ins, 15, node_id_.c_str(), -1, SQLITE_TRANSIENT);
 		auto guid_blob = p.uuid;
@@ -1020,7 +1021,7 @@ DataPoint SqliteStore::get_datapoint(int recordid) {
 		p.note = t9 ? reinterpret_cast<const char*>(t9) : std::string();
 		p.poi_type = static_cast<PoiType>(sqlite3_column_int(stmt, 11));
 		const unsigned char* t11 = sqlite3_column_text(stmt, 12);
-		p.time_info = t11 ? reinterpret_cast<const char*>(t11) : std::string();
+		p.time_info = time_conversion::parse_iso_datetime_to_epoch_milliseconds(t11 ? reinterpret_cast<const char*>(t11) : std::string()).value_or(int64_t{0});
 		// columns 13/14 are last_modified_ts/last_modified_node (ignored here)
 		// guid (blob/text) at column 15
 		const void* bg = sqlite3_column_blob(stmt, 13);
@@ -1083,7 +1084,7 @@ int SqliteStore::uuid_insert_or_update(DataPoint& p, uuid* out_change_id) {
 			ChangeEvent ev;
 			ev.change_id = uuid::generate_uuid_v4();
 			ev.node_id = node_id_.empty() ? "local" : node_id_;
-			ev.created_ts = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+			ev.created_ts = time_conversion::now_epoch_milliseconds();
 			ev.op = "upsert";
 			ev.recordid = updated.id;
 			ev.payload_json = data_point_to_json(updated);
@@ -1111,7 +1112,7 @@ bool SqliteStore::delete_point_by_id(int id) {
 	ChangeEvent ev;
 	ev.change_id = uuid::generate_uuid_v4();
 	ev.node_id = node_id_.empty() ? "local" : node_id_;
-	ev.created_ts = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+	ev.created_ts = time_conversion::now_epoch_milliseconds();
 	ev.op = "delete";
 	ev.recordid = id;
 	ev.payload_json.clear();
@@ -1296,10 +1297,13 @@ bool SqliteStore::migrate_to_v6() {
 				std::string guid_str = patch_guid.to_string();
 				sqlite3_bind_text(patch_ins, 1, guid_str.c_str(), -1, SQLITE_TRANSIENT);
 				sqlite3_bind_text(patch_ins, 2, "4.10", -1, SQLITE_TRANSIENT);
-				// Add patch_date August 26th, 2026
-				auto patch_time_point = std::chrono::system_clock::from_time_t(std::mktime(new std::tm{0,0,18,26,7,126})); // August 26th, 2026
-				int64_t patch_time = std::chrono::duration_cast<std::chrono::milliseconds>(patch_time_point.time_since_epoch()).count();
-				sqlite3_bind_int64(patch_ins, 3, patch_time);
+				const auto patch_time = time_conversion::parse_iso_datetime_to_epoch_milliseconds("2026-08-26T18:00:00Z");
+				if (!patch_time) {
+					sqlite3_finalize(patch_ins);
+					exec_sql(db_handle_, "ROLLBACK;");
+					return false;
+				}
+				sqlite3_bind_int64(patch_ins, 3, *patch_time);
 				sqlite3_bind_text(patch_ins, 4, "4.10 server reset.", -1, SQLITE_TRANSIENT);
 				if (sqlite3_step(patch_ins) != SQLITE_DONE) {
 					sqlite3_finalize(patch_ins);

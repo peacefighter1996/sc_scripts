@@ -3,6 +3,11 @@ target_include_directories(test_local_hasher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(test_local_hasher PRIVATE scout_core_lib)
 add_test(NAME local_hasher_tests COMMAND test_local_hasher)
 
+add_executable(test_time_conversion test_time_conversion.cpp)
+target_include_directories(test_time_conversion PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_time_conversion PRIVATE scout_core_lib)
+add_test(NAME time_conversion_tests COMMAND test_time_conversion)
+
 enable_testing()
 
 # Minimal test executable that links the project core library. Avoid external test frameworks to keep

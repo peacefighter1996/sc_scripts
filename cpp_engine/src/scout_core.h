@@ -8,6 +8,7 @@
 #include <cctype>
 #include <nlohmann/json.hpp>
 #include <uuid.h>
+#include "time_conversion.h"
 #ifdef SCOUT_HAS_ONNXRUNTIME
 #include <onnxruntime_cxx_api.h>
 #endif
@@ -273,7 +274,7 @@ struct DataPoint {
 	PoiType poi_type{};
 	// Optional timestamp when the point was added or last updated, for potential future use in filtering/sorting
 	// for instance when SC is updated and old mineral points are no longer valid.
-	std::string time_info;
+	int64_t time_info{};
 	// Whether this POI has a persistent quantum target (can QT to it from starmap)
 	bool qt_persistent{};
 
@@ -303,10 +304,12 @@ inline void from_json(const nlohmann::json& j, DataPoint& p) {
 	poi_subtype_from_string(j.value("subtype", ""), p.subtype);
 	poi_type_from_string(j.value("poi_type", ""), p.poi_type);
 	p.qt_persistent = j.value("qt_persistent", false);
-	p.time_info = j.value("time_info", "");
+	auto time = time_conversion::parse_iso_datetime_to_epoch_milliseconds(j.value("time_info", ""));
+	p.time_info = time ? *time : 0;
 }
 
 inline void to_json(nlohmann::json& j, const DataPoint& p) {
+	auto t = time_conversion::format_iso_datetime(p.time_info);
 	j = nlohmann::json{
 		{"id", p.id},
 		{"uuid", p.uuid.to_string()},
@@ -323,7 +326,7 @@ inline void to_json(nlohmann::json& j, const DataPoint& p) {
 		{"subtype", poi_subtype_name(p.subtype)},
 		{"poi_type", poi_type_name(p.poi_type)},
 		{"qt_persistent", p.qt_persistent},
-		{"time_info", p.time_info}
+		{"time_info", t}
 	};
 }
 

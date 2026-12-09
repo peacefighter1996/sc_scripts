@@ -8,7 +8,6 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
-#include <iomanip>
 #include <vector>
 #include <algorithm>
 #include <thread>
@@ -112,6 +111,7 @@ static bool win32_save_file_dialog(std::wstring& out_path) {
 #include "travel_log.h"
 
 #include "camera.h"
+#include "time_conversion.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -122,60 +122,6 @@ static const std::vector<std::string> kDefaultMaterials = { "All" };
 static const std::vector<std::string> kDefaultServerIds = { "All" };
 static const std::unordered_map<std::string, std::string> kMaterialIds = {};
 
-
-// Simple time helpers used for point timestamps
-static std::chrono::system_clock::time_point now_ymdhm() {
-	return std::chrono::system_clock::now();
-}
-//helper function to convert ISO 8601 date string to Unix timestamp in milliseconds
-static uint64_t from_iso_to_unix(std::string date) {
-	std::tm tm = {};
-	std::istringstream ss(date);
-	ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
-	if (ss.fail()) {
-		return 0;
-	}
-	return static_cast<uint64_t>(std::mktime(&tm)) * 1000;
-}
-
-static std::string format_iso_datetime(const std::chrono::system_clock::time_point& tp) {
-	std::time_t t = std::chrono::system_clock::to_time_t(tp);
-	std::tm tm;
-#ifdef _WIN32
-	gmtime_s(&tm, &t);
-#else
-	gmtime_r(&t, &tm);
-#endif
-	char buf[64];
-	std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
-	return std::string(buf);
-}
-
-static std::string format_iso_date(const std::chrono::system_clock::time_point& tp) {
-	std::time_t t = std::chrono::system_clock::to_time_t(tp);
-	std::tm tm;
-#ifdef _WIN32
-	gmtime_s(&tm, &t);
-#else
-	gmtime_r(&t, &tm);
-#endif
-	char buf[64];
-	std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tm);
-	return std::string(buf);
-}
-
-static std::string format_iso_filesystem_date(const std::chrono::system_clock::time_point& tp) {
-	std::time_t t = std::chrono::system_clock::to_time_t(tp);
-	std::tm tm;
-#ifdef _WIN32
-	gmtime_s(&tm, &t);
-#else
-	gmtime_r(&t, &tm);
-#endif
-	char buf[64];
-	std::strftime(buf, sizeof(buf), "%Y%m%d%H%M%SZ", &tm);
-	return std::string(buf);
-}
 
 // Compute great-circle initial bearing (degrees) and distance (km) between two lat/lon points
 static void compute_bearing_distance_km_local(const LatLonAlt& a, const LatLonAlt& b, double radius_km, double& out_bearing_deg, double& out_distance_km) {
@@ -303,6 +249,7 @@ planets_dir(repo_root / "images" / "planets")
 		store = std::move(sqlite_store);
 	} else {
 		// store = std::make_unique<CsvPointStore>(csv_path.string());
+		throw std::runtime_error("Failed to initialize local database");
 	}
 
 	// Load catalogs from chosen backend (prefer sqlite if available)
@@ -542,11 +489,11 @@ void AppState::filter_points() {
 		const bool material_match = point.material == selected_material || selected_material == "All";
 		const bool planet_match = point.planet == selected_planet;
 		const bool server_match = point.server == selected_server || selected_server == "All";
-		uint64_t point_timestamp = from_iso_to_unix(point.time_info);
-		const bool invalid_point = point_timestamp < current_patch_date; // point is invalid if its timestamp is older than the current patch date
+		const bool invalid_point =  point.time_info < 0
+			|| static_cast<uint64_t>(point.time_info) < current_patch_date; // point is invalid if its timestamp is older than the current patch date
 		if (planet_match 
-			&& (material_match && server_match || point.poi_type == PoiType::Location) 
-			&& (settings.show_invalid_points || !invalid_point || point.poi_type == PoiType::Location)) {
+			&& ((material_match && server_match) || point.poi_type != PoiType::Mineral) 
+			&& (settings.show_invalid_points || !invalid_point || point.poi_type != PoiType::Mineral)) {
 			filtered_points.push_back(point);
 		}
 	}
@@ -593,7 +540,7 @@ GLuint AppState::get_texture_for_selected_planet() {
 
 void AppState::export_session_minerals() {
 	// get start of day timestamp for filename
-	uint64_t start_of_day_ts = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(app_start_time.time_since_epoch()).count());
+	uint64_t start_of_day_ts = static_cast<uint64_t>(time_conversion::to_epoch_milliseconds(app_start_time));
 	std::vector<PoiType> mineral_types = { PoiType::Mineral };
 	std::vector<DataPoint> minerals = store->load_points("", "", mineral_types, start_of_day_ts, 0);
 
@@ -606,7 +553,7 @@ void AppState::export_session_minerals() {
 		std::filesystem::create_directories(settings.session_export_dir);
 	}
 	std::filesystem::path export_path_dir = settings.session_export_dir;
-	std::string timestamp_str = ("session_minerals_" + format_iso_date(app_start_time) + "_" + uuid::generate_uuid_v4().to_string() + ".json");
+	std::string timestamp_str = ("session_minerals_" + time_conversion::format_iso_date(app_start_time) + "_" + uuid::generate_uuid_v4().to_string() + ".json");
 	std::filesystem::path export_path = (export_path_dir / timestamp_str);
 
 	// write minerals to export file as JSON
@@ -649,8 +596,7 @@ std::vector<double> AppState::process_ocr_results() {
 
 			Vector3 previous = position;
 			LastPostionUpdateTime = PositionUpdateTime;
-			PositionUpdateTime = std::chrono::duration_cast<std::chrono::microseconds>(
-					 std::chrono::system_clock::now().time_since_epoch()).count() / 1'000'000.0;
+			PositionUpdateTime = time_conversion::now_epoch_milliseconds();
 			position = Vector3{
 				result.x.value(),
 				result.y.value(),
@@ -1299,7 +1245,7 @@ int run_scout_app() {
 					new_point.subtype = PoiSubType::None;
 					new_point.qt_persistent = false;
 					new_point.poi_type = PoiType::Mineral;
-					new_point.time_info = format_iso_datetime(now_ymdhm());
+					new_point.time_info = time_conversion::now_epoch_milliseconds();
 					if (state.store) {
 						uuid change_id;
 						if (state.store->append_point(new_point, &change_id)) {
@@ -1316,7 +1262,7 @@ int run_scout_app() {
 									ev.change_id = change_id;
 								}
 								ev.node_id = state.settings.sync_node_id.empty() ? "local-node" : state.settings.sync_node_id;
-								ev.created_ts = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+								ev.created_ts = time_conversion::now_epoch_milliseconds();
 								ev.op = "upsert";
 								ev.recordid = new_point.id;
 								// The store already persisted the change event; just notify the sync service.
@@ -1359,7 +1305,7 @@ int run_scout_app() {
 					new_point.subtype = state.new_data.subtype;
 					new_point.qt_persistent = state.new_data.qt_persistent;
 					new_point.poi_type = PoiType::Mineral;
-					new_point.time_info = format_iso_datetime(now_ymdhm());
+					new_point.time_info = time_conversion::now_epoch_milliseconds();
 					if (state.store) {
 						uuid change_id;
 						if (state.store->append_point(new_point, &change_id)) {
@@ -1374,7 +1320,7 @@ int run_scout_app() {
 									ev.change_id = change_id;
 								}
 								ev.node_id = state.settings.sync_node_id.empty() ? "local-node" : state.settings.sync_node_id;
-								ev.created_ts = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+								ev.created_ts = time_conversion::now_epoch_milliseconds();
 								ev.op = "upsert";
 								ev.recordid = new_point.id;
 								ev.payload_json = "";

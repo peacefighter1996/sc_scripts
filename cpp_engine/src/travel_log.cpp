@@ -414,25 +414,29 @@ void TravelLog::persist_locked(const std::filesystem::path& full_path) {
     std::filesystem::create_directories(full_path.parent_path(), ec);
     if (ec) return; // fail early if directory couldn't be created
     
-    std::ofstream out(full_path, std::ios::trunc);
-    if (!out.is_open()) return;
-
-    out << "{\n";
-    out << "  \"zone\": \"" << zone_name_ << "\",\n";
     std::string start_iso = tracked_points_.empty() ? std::string() : time_conversion::format_iso_datetime(tracked_points_.front().time_info);
     std::string end_iso = tracked_points_.empty() ? std::string() : time_conversion::format_iso_datetime(tracked_points_.back().time_info);
-	out << "  \"server\": \"" << server_ << "\",\n";
-    out << "  \"start\": \"" << start_iso << "\",\n";
-    out << "  \"end\": \"" << end_iso << "\",\n";
-    out << "  \"point_count\": " << tracked_points_.size() << ",\n";
-    out << "  \"points\": [\n";
-    for (size_t i = 0; i < tracked_points_.size(); ++i) {
-        const auto& p = tracked_points_[i];
-        out << "    { \"x\": " << p.coord.x << ", \"y\": " << p.coord.y << ", \"z\": " << p.coord.z << ", \"time\": \"" << time_conversion::format_iso_datetime(p.time_info) << "\" }";
-        if (i + 1 < tracked_points_.size()) out << ",\n"; else out << "\n";
+    
+    auto j = nlohmann::json::object();
+
+    j["zone"] = zone_name_;
+    j["server"] = server_;
+    j["start"] = start_iso;
+    j["end"] = end_iso;
+    j["point_count"] = tracked_points_.size();
+    j["points"] = nlohmann::json::array();
+    for (const auto& p : tracked_points_) {
+        j["points"].push_back({
+            {"x", p.coord.x},
+            {"y", p.coord.y},
+            {"z", p.coord.z},
+            {"time", time_conversion::format_iso_datetime(p.time_info)}
+        });
     }
-    out << "  ]\n";
-    out << "}\n";
+
+    auto out = std::ofstream(full_path, std::ios::trunc);
+    if (!out.is_open()) return;
+    out << j.dump(2);
     out.close();
 
     // Store last saved path for resume

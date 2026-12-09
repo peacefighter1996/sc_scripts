@@ -3,7 +3,7 @@ project(scout_engine LANGUAGES C CXX)
 
 include(FetchContent)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -16,12 +16,12 @@ set(SCOUT_ENGINE_SOURCES
 	src/scout_core.cpp
 	src/scout_ocr.cpp
 	src/timer_metric.cpp
-	src/timer_display.cpp
     src/point_store_csv.cpp
     src/point_store_sqlite.cpp
     src/sync_service.cpp
     src/travel_log.cpp
 	src/uuid.cpp
+	src/local_hasher.cpp
 	src/json_exchange_datapoint.cpp
 )
 
@@ -37,7 +37,9 @@ endif()
 # Application executable now links the core library and contains UI-specific sources
 add_executable(scout_engine
 	src/scout_render.h
-	src/scout_render.cpp)
+	src/scout_render.cpp
+	src/timer_display.cpp
+	src/data_table.cpp)
 target_include_directories(scout_engine PRIVATE src)
 target_link_libraries(scout_engine PRIVATE scout_core_lib)
 
@@ -87,13 +89,27 @@ if(SCOUT_BUILD_APP)
 	# Use GLAD as the OpenGL loader for ImGui backend and link glad
 	target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_LOADER_GLAD)
 	target_link_libraries(imgui PUBLIC glfw glad)
-	find_package(cpr CONFIG REQUIRED)
-	find_package(ixwebsocket CONFIG REQUIRED)
+	find_package(cpr CONFIG QUIET)
+	if(NOT cpr_FOUND)
+		message(STATUS "cpr not found via package config; falling back to FetchContent to obtain cpr")
+		FetchContent_Declare(
+			cpr
+			GIT_REPOSITORY https://github.com/libcpr/cpr.git
+			GIT_TAG 1.10.0
+		)
+		FetchContent_MakeAvailable(cpr)
+	endif()
+	# ixwebsocket: try find_package; if not present, continue and let the linker
+	# resolution fail only when building the app.
+	find_package(ixwebsocket CONFIG QUIET)
 
-		target_sources(scout_engine PRIVATE src/scout_app.cpp src/scout_engine.cpp src/timer_footer_renderer.cpp)
+	target_sources(scout_engine PRIVATE src/scout_app.cpp src/scout_engine.cpp src/timer_footer_renderer.cpp)
 
 	# SQLite3 for local storage: prefer vendored SQLite under project; ensure core lib can compile and app links runtime deps
-	set(_base_libs imgui glfw opengl32 gdiplus cpr::cpr ixwebsocket::ixwebsocket)
+	set(_base_libs imgui glfw opengl32 gdiplus cpr::cpr)
+	if(TARGET ixwebsocket::ixwebsocket)
+		list(APPEND _base_libs ixwebsocket::ixwebsocket)
+	endif()
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")
 		message(STATUS "Using vendored SQLite at ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")
 		target_include_directories(scout_core_lib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite")
@@ -165,8 +181,13 @@ if(SCOUT_USE_LIBSODIUM)
 			  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libsodium"
 		)
 	if(SODIUM_INCLUDE_DIR AND SODIUM_LIBRARY)
+		# Make libsodium available to core library and executable so sources in
+		# `src/` can use SCOUT_USE_LIBSODIUM to conditionally compile.
+		target_include_directories(scout_core_lib PRIVATE ${SODIUM_INCLUDE_DIR})
 		target_include_directories(scout_engine PRIVATE ${SODIUM_INCLUDE_DIR})
+		target_link_libraries(scout_core_lib PRIVATE ${SODIUM_LIBRARY})
 		target_link_libraries(scout_engine PRIVATE ${SODIUM_LIBRARY})
+		target_compile_definitions(scout_core_lib PRIVATE SCOUT_USE_LIBSODIUM=1)
 		target_compile_definitions(scout_engine PRIVATE SCOUT_USE_LIBSODIUM=1)
 		message(STATUS "Using libsodium for secure random (include=${SODIUM_INCLUDE_DIR}, lib=${SODIUM_LIBRARY})")
 	else()

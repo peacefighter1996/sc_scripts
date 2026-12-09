@@ -12,6 +12,9 @@
 #include <onnxruntime_cxx_api.h>
 #endif
 
+const double rad_to_deg = 180.0 / 3.14159265358979323846;
+const double deg_to_rad = 3.14159265358979323846 / 180.0;
+
 std::string trim(const std::string& value);
 std::string to_lower(std::string value);
 std::vector<std::string> vector_to_lower(const std::vector<std::string>& values);
@@ -194,6 +197,29 @@ inline Vector3 operator*(const Vector3& v, double scalar) {
 inline Vector3 operator*(double scalar, const Vector3& v) {
 	return v * scalar;
 }
+
+inline Vector3 dot(const Vector3& a, const Vector3& b) {
+	return { a.x * b.x, a.y * b.y, a.z * b.z };
+}
+
+inline Vector3 cross(const Vector3& a, const Vector3& b) {
+	return {
+		a.y * b.z - a.z * b.y,
+		a.z * b.x - a.x * b.z,
+		a.x * b.y - a.y * b.x
+	};
+}
+
+inline double length(const Vector3& v) {
+	return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+inline Vector3 normalized(const Vector3& v) {
+	double l = length(v);
+	if (l == 0.0) return { 0.0, 0.0, 0.0 };
+	return { v.x / l, v.y / l, v.z / l };
+}
+
 inline Vector3 operator/(const Vector3& v, double scalar) {
 	return { v.x / scalar, v.y / scalar, v.z / scalar };
 }
@@ -208,7 +234,24 @@ inline Vector2 operator+(const Vector2& a, const Vector2& b) {
 	return { a.x + b.x, a.y + b.y };
 }
 
+inline Vector2 operator*(const Vector2& v, double scalar) {
+	return { v.x * scalar, v.y * scalar };
+}
+inline Vector2 operator*(double scalar, const Vector2& v) {
+	return v * scalar;
+}
+
 const Vector3 origin_vector3{ 0.0, 0.0, 0.0 };
+
+inline LatLonAlt to_lat_lon_alt(const Vector3& v) {
+	// Convert Cartesian coordinates to latitude, longitude, and altitude
+	double radius = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+	double latitude = std::asin(v.z / radius) * rad_to_deg; // in degrees
+	double longitude = std::atan2(v.y, v.x) * rad_to_deg; // in degrees
+	double altitude = radius; // Assuming the origin is at sea level
+
+	return { latitude, longitude, altitude };
+}
 
 const LatLonAlt origin_latlonalt{ 0.0, 0.0, 0.0 };
 
@@ -312,6 +355,61 @@ struct bbox2d {
 	double min_y;
 	double max_y;
 };
+
+#define DISPLAY_MODE_LIST(X) \
+    X(Default, 0)        \
+    X(Surface, 1)        \
+    X(Asteroid_Field, 2) \
+    X(Solar, 3) \
+    X(Celestial_Belt, 4)
+
+enum class DisplayMode : int {
+#define DISPLAY_MODE_ENUM(name, val) name = val,
+    DISPLAY_MODE_LIST(DISPLAY_MODE_ENUM)
+#undef DISPLAY_MODE_ENUM
+};
+
+namespace display_mode_impl {
+    constexpr size_t display_mode_count = 5;
+    inline constexpr std::array<const char*, display_mode_count> display_mode_names_arr = {
+#define DISPLAY_MODE_STR(name, val) #name,
+        DISPLAY_MODE_LIST(DISPLAY_MODE_STR)
+#undef DISPLAY_MODE_STR
+    };
+}   
+
+inline std::vector<std::string> display_mode_names() {
+    return std::vector<std::string>(std::begin(display_mode_impl::display_mode_names_arr), std::end(display_mode_impl::display_mode_names_arr));
+}
+
+inline const char* display_mode_name(DisplayMode t) {
+    int idx = static_cast<int>(t);
+    if (idx < 0 || static_cast<size_t>(idx) >= display_mode_impl::display_mode_count) return "Unknown";
+    return display_mode_impl::display_mode_names_arr[static_cast<size_t>(idx)];
+}
+
+inline bool display_mode_from_string(const std::string& s, DisplayMode& out) {
+    for (size_t i = 0; i < display_mode_impl::display_mode_count; ++i) {
+        if (s == display_mode_impl::display_mode_names_arr[i]) {
+            out = static_cast<DisplayMode>(static_cast<int>(i));
+            return true;
+        }
+    }
+    return false;
+}
+
+inline DisplayMode get_zone_default_display_mode(const ZoneType zonetype) {
+    switch (zonetype) {
+    case ZoneType::CelestialBody:
+        return DisplayMode::Surface;
+    case ZoneType::AsteroidField:
+        return DisplayMode::Asteroid_Field;
+    case ZoneType::Solar:
+        return DisplayMode::Solar;
+    default:
+        return DisplayMode::Default;
+    }   
+}
 
 // Historical planets table is being generalized to "zones".
 // Zones can represent planets, asteroid fields, solar/system locations, etc.

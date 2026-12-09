@@ -17,6 +17,7 @@ struct uuid {
     static uuid from_bytes(const uint8_t* bytes, size_t len);
     static uuid from_bytes(const std::array<uint8_t, 16>& bytes);
     static uuid generate_uuid_v4();
+    static uuid generate_uuid_seeded(uint64_t seed);
     char* c_str() const;
 };
 

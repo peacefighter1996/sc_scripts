@@ -1,5 +1,6 @@
 #include "point_store_sqlite.h"
 #include "point_store_csv.h"
+#include "local_hasher.h"
 
 #include <sqlite3.h>
 #include <iostream>
@@ -9,6 +10,7 @@
 #include <random>
 #include <chrono>
 #include <iomanip>
+#include <cstdint>
 #include <vector>
 #include <cstring>
 
@@ -96,7 +98,7 @@ bool SqliteStore::ensure_migrations() {
 	if (!db_handle_) return false;
 		// Use PRAGMA user_version to manage schema version.
 	const int current = get_user_version(db_handle_);
-	const int target = 5;
+	const int target = 6;
 	if (current >= target) return true;
 
 	for (int v = current + 1; v <= target; ++v) {
@@ -116,6 +118,9 @@ bool SqliteStore::ensure_migrations() {
 				break;
 			case 5:
 				ok = migrate_to_v5();
+				break;
+			case 6:
+				ok = migrate_to_v6();
 				break;
 			default:
 				ok = false;
@@ -616,9 +621,14 @@ bool SqliteStore::append_point(DataPoint& p, uuid* out_change_id) {
 std::vector<std::string> SqliteStore::load_server_ids() {
 	std::vector<std::string> result;
 	if (!db_handle_) return result;
-	const char* q = "SELECT value FROM server_ids ORDER BY value ASC;";
+	// Prefer new `servers` table if present
+	const char* q = "SELECT server_id FROM servers ORDER BY server_id ASC;";
 	sqlite3_stmt* stmt = nullptr;
-	if (sqlite3_prepare_v2(db_handle_, q, -1, &stmt, nullptr) != SQLITE_OK) return result;
+	if (sqlite3_prepare_v2(db_handle_, q, -1, &stmt, nullptr) != SQLITE_OK) {
+		// fallback to legacy server_ids table
+		q = "SELECT value FROM server_ids ORDER BY value ASC;";
+		if (sqlite3_prepare_v2(db_handle_, q, -1, &stmt, nullptr) != SQLITE_OK) return result;
+	}
 	while (sqlite3_step(stmt) == SQLITE_ROW) {
 		const unsigned char* t = sqlite3_column_text(stmt, 0);
 		if (t) result.emplace_back(reinterpret_cast<const char*>(t));
@@ -1113,6 +1123,66 @@ bool SqliteStore::delete_point_by_id(int id) {
 	return rc == SQLITE_DONE || rc == SQLITE_ROW;
 }
 
+std::vector<PatchRecord> SqliteStore::load_patches() {
+	std::vector<PatchRecord> patches;
+	if (!db_handle_) return patches;
+
+	sqlite3_stmt* stmt = nullptr;
+	const char* sql = "SELECT id, guid, name, patch_date, description FROM patches ORDER BY patch_date DESC, id DESC;";
+	if (sqlite3_prepare_v2(db_handle_, sql, -1, &stmt, nullptr) != SQLITE_OK) return patches;
+
+	while (sqlite3_step(stmt) == SQLITE_ROW) {
+		PatchRecord patch;
+		patch.id = sqlite3_column_int(stmt, 0);
+		const auto* guid = sqlite3_column_text(stmt, 1);
+		const auto* name = sqlite3_column_text(stmt, 2);
+		patch.guid = guid ? reinterpret_cast<const char*>(guid) : "";
+		patch.name = name ? reinterpret_cast<const char*>(name) : "";
+		patch.patch_date = sqlite3_column_int64(stmt, 3);
+		const auto* description = sqlite3_column_text(stmt, 4);
+		patch.description = description ? reinterpret_cast<const char*>(description) : "";
+		patches.push_back(std::move(patch));
+	}
+	sqlite3_finalize(stmt);
+	return patches;
+}
+
+bool SqliteStore::save_patches(std::vector<PatchRecord>& patches) {
+	if (!db_handle_ || !exec_sql(db_handle_, "BEGIN IMMEDIATE TRANSACTION;")) return false;
+	std::vector<int> original_ids;
+	original_ids.reserve(patches.size());
+	for (const auto& patch : patches) original_ids.push_back(patch.id);
+
+	auto rollback = [&]() {
+		exec_sql(db_handle_, "ROLLBACK;");
+		for (size_t i = 0; i < patches.size(); ++i) patches[i].id = original_ids[i];
+		return false;
+	};
+	if (!exec_sql(db_handle_, "DELETE FROM patches;")) return rollback();
+
+	for (auto& patch : patches) {
+		if (patch.guid.empty()) patch.guid = uuid::generate_uuid_v4().to_string();
+		const bool has_id = patch.id > 0;
+		const char* sql_with_id = "INSERT INTO patches(id, guid, name, patch_date, description) VALUES(?, ?, ?, ?, ?);";
+		const char* sql_without_id = "INSERT INTO patches(guid, name, patch_date, description) VALUES(?, ?, ?, ?);";
+		sqlite3_stmt* stmt = nullptr;
+		if (sqlite3_prepare_v2(db_handle_, has_id ? sql_with_id : sql_without_id, -1, &stmt, nullptr) != SQLITE_OK) return rollback();
+		int bind_index = 1;
+		if (has_id) sqlite3_bind_int(stmt, bind_index++, patch.id);
+		sqlite3_bind_text(stmt, bind_index++, patch.guid.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, bind_index++, patch.name.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(stmt, bind_index++, patch.patch_date);
+		sqlite3_bind_text(stmt, bind_index, patch.description.c_str(), -1, SQLITE_TRANSIENT);
+		const int rc = sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+		if (rc != SQLITE_DONE) return rollback();
+		if (!has_id) patch.id = static_cast<int>(sqlite3_last_insert_rowid(db_handle_));
+	}
+
+	if (!exec_sql(db_handle_, "COMMIT;")) return rollback();
+	return true;
+}
+
 bool SqliteStore::set_zone_last_display_mode(const int zone_id, int mode) {
 	if (!db_handle_) return false;
 	const char* up = "UPDATE zones SET last_display_mode = ? WHERE id = ?;";
@@ -1130,4 +1200,129 @@ bool SqliteStore::set_zone_last_display_mode(const int zone_id, int mode) {
 
 
 	return success;
+}
+
+bool SqliteStore::migrate_to_v6() {
+	if (!db_handle_) return false;
+
+	if (!exec_sql(db_handle_, "BEGIN TRANSACTION;")) return false;
+
+	// Optional: rename Delamar -> Levski in zones and points if present (use correct column names)
+	const char* rename_sql = "UPDATE zones SET name = 'Levski' WHERE name = 'Delamar'; UPDATE points SET planet = 'Levski' WHERE planet = 'Delamar';";
+	if (!exec_sql(db_handle_, rename_sql)) {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+
+	// Create a new servers table and copy existing ids into it.
+	// We'll create a temporary 'servers_new' table then drop/rename to avoid ALTER limitations.
+	if (!exec_sql(db_handle_, "CREATE TABLE IF NOT EXISTS servers_new (id INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE, display_name TEXT, server_id TEXT UNIQUE);") ) {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+
+	// Determine source table: prefer legacy 'server_ids' (value) then 'servers' (server_id)
+	sqlite3_stmt* src_stmt = nullptr;
+	const char* try_server_ids = "SELECT value FROM server_ids;";
+	const char* try_servers = "SELECT server_id FROM servers;";
+	const char* selected_query = nullptr;
+	if (sqlite3_prepare_v2(db_handle_, try_server_ids, -1, &src_stmt, nullptr) == SQLITE_OK) {
+		selected_query = try_server_ids;
+	} else {
+		// clear possible stmt
+		src_stmt = nullptr;
+		if (sqlite3_prepare_v2(db_handle_, try_servers, -1, &src_stmt, nullptr) == SQLITE_OK) {
+			selected_query = try_servers;
+		}
+	}
+
+	std::vector<std::string> src_values;
+	if (selected_query) {
+		while (sqlite3_step(src_stmt) == SQLITE_ROW) {
+			const unsigned char* txt = sqlite3_column_text(src_stmt, 0);
+			if (txt) src_values.emplace_back(reinterpret_cast<const char*>(txt));
+		}
+		sqlite3_finalize(src_stmt);
+	}
+
+	// Insert into servers_new with deterministic GUIDs derived from stable SHA-256
+	const char* ins_sql = "INSERT OR IGNORE INTO servers_new(guid,display_name,server_id) VALUES(?,?,?);";
+	sqlite3_stmt* ins = nullptr;
+	if (sqlite3_prepare_v2(db_handle_, ins_sql, -1, &ins, nullptr) != SQLITE_OK) {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+	for (const auto& val : src_values) {
+		uint64_t seed = LocalHasher::derive_seed(val);
+		uuid u = uuid::generate_uuid_seeded(seed);
+		std::string guid_str = u.to_string();
+		sqlite3_bind_text(ins, 1, guid_str.c_str(), -1, SQLITE_TRANSIENT);
+		sqlite3_bind_null(ins, 2);
+		sqlite3_bind_text(ins, 3, val.c_str(), -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(ins) != SQLITE_DONE) {
+			sqlite3_finalize(ins);
+			exec_sql(db_handle_, "ROLLBACK;");
+			return false;
+		}
+		sqlite3_reset(ins);
+	}
+	sqlite3_finalize(ins);
+
+	// Drop legacy tables if present and rename servers_new -> servers
+	exec_sql(db_handle_, "DROP TABLE IF EXISTS server_ids;");
+	exec_sql(db_handle_, "DROP TABLE IF EXISTS servers;");
+	if (!exec_sql(db_handle_, "ALTER TABLE servers_new RENAME TO servers;")) {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+
+	// Create patches table (history of patch events)
+	if (!exec_sql(db_handle_, "CREATE TABLE IF NOT EXISTS patches (id INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE, name TEXT NOT NULL, patch_date INTEGER, description TEXT);")) {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+
+	// add the 4.10 patch entry if not present
+	sqlite3_stmt* patch_stmt = nullptr;
+	const char* patch_check_sql = "SELECT id FROM patches WHERE name = '4.10' LIMIT 1;";
+	if (sqlite3_prepare_v2(db_handle_, patch_check_sql, -1, &patch_stmt, nullptr) == SQLITE_OK) {
+		if (sqlite3_step(patch_stmt) != SQLITE_ROW) {
+			// not present, insert
+			sqlite3_finalize(patch_stmt);
+			const char* patch_insert_sql = "INSERT INTO patches(guid,name,patch_date,description) VALUES(?,?,?,?);";
+			sqlite3_stmt* patch_ins = nullptr;
+			if (sqlite3_prepare_v2(db_handle_, patch_insert_sql, -1, &patch_ins, nullptr) == SQLITE_OK) {
+				uuid patch_guid = uuid::generate_uuid_v4();
+				std::string guid_str = patch_guid.to_string();
+				sqlite3_bind_text(patch_ins, 1, guid_str.c_str(), -1, SQLITE_TRANSIENT);
+				sqlite3_bind_text(patch_ins, 2, "4.10", -1, SQLITE_TRANSIENT);
+				// Add patch_date August 26th, 2026
+				auto patch_time_point = std::chrono::system_clock::from_time_t(std::mktime(new std::tm{0,0,18,26,7,126})); // August 26th, 2026
+				int64_t patch_time = std::chrono::duration_cast<std::chrono::milliseconds>(patch_time_point.time_since_epoch()).count();
+				sqlite3_bind_int64(patch_ins, 3, patch_time);
+				sqlite3_bind_text(patch_ins, 4, "4.10 server reset.", -1, SQLITE_TRANSIENT);
+				if (sqlite3_step(patch_ins) != SQLITE_DONE) {
+					sqlite3_finalize(patch_ins);
+					exec_sql(db_handle_, "ROLLBACK;");
+					return false;
+				}
+				sqlite3_finalize(patch_ins);
+			} else {
+				exec_sql(db_handle_, "ROLLBACK;");
+				return false;
+			}
+		} else {
+			sqlite3_finalize(patch_stmt);
+		}
+	} else {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+
+	if (!exec_sql(db_handle_, "COMMIT;")) {
+		exec_sql(db_handle_, "ROLLBACK;");
+		return false;
+	}
+
+	return true;
 }

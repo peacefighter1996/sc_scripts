@@ -27,21 +27,22 @@
 
 Vector2 ScoutRenderer::zone_point_to_ndc(const DisplayMode dpm, const Planet* selected_zone, double a, double b, double grid_spacing_km) const {
 	if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt) {
-		bbox2d box = selected_zone->bounding_box_km;
-		return asteriod_point_to_ndc(box, grid_spacing_km, a, b);
+		const bbox2d box = selected_zone->bounding_box_km;
+		return asteroid_point_to_ndc(box, grid_spacing_km, a, b);
 	}
 	// Treat a,b as lat,lon
 	if (dpm == DisplayMode::Surface) {
 		return latlon_to_ndc(a, b);
 	}
+	return { static_cast<float>(a), static_cast<float>(b) };
 }
 
-Vector2 ScoutRenderer::asteriod_point_to_ndc(const bbox2d& box, double grid_spacing_km, double a, double b) const
+Vector2 ScoutRenderer::asteroid_point_to_ndc(const bbox2d& box, double grid_spacing_km, double a, double b) const
 {
-	double minx = box.min_x;
-	double maxx = box.max_x;
-	double miny = box.min_y;
-	double maxy = box.max_y;
+	const double minx = box.min_x;
+	const double maxx = box.max_x;
+	const double miny = box.min_y;
+	const double maxy = box.max_y;
 	double cx = 0.0, cy = 0.0;
 	double half_w = 0.0, half_h = 0.0;
 	if (maxx > minx) {
@@ -74,65 +75,31 @@ std::string ScoutRenderer::excel_column_label(int index) {
 	return s;
 }
 
-std::string ScoutRenderer::sector_label_for_point(const DisplayMode dpm, const Planet* selected_zone, double a, double b, double grid_spacing_km) {
-	if (!selected_zone) return std::string();
-	if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt) {
-		bbox2d box = selected_zone->bounding_box_km;
-		if (grid_spacing_km <= 0.0) grid_spacing_km = 100.0;
-		const double start_x = std::floor(box.min_x / grid_spacing_km) * grid_spacing_km;
-		const double start_y = std::floor(box.min_y / grid_spacing_km) * grid_spacing_km;
-		const int col = static_cast<int>(std::floor((a - start_x) / grid_spacing_km));
-		const int row = static_cast<int>(std::floor((b - start_y) / grid_spacing_km));
-		if (col < 0 || row < 0) return std::string();
-		// Try cache for column label
-		std::string col_label;
-		auto itc = col_label_cache_.find(col);
-		if (itc != col_label_cache_.end()) col_label = itc->second;
-		else {
-			col_label = excel_column_label(col);
-			col_label_cache_.emplace(col, col_label);
-		}
-		return col_label + std::to_string(row + 1);
-	} else if (dpm == DisplayMode::Surface) {
-		// Celestial body: treat grid_spacing_km as degrees for lat/lon
-		const double deg_step = grid_spacing_km;
-		if (deg_step <= 0.0) return std::string();
-		// longitude a is lon, latitude b is lat
-		int col = static_cast<int>(std::floor((a + 180.0) / deg_step));
-		int row = static_cast<int>(std::floor((b + 90.0) / deg_step));
-		if (col < 0 || row < 0) return std::string();
-		std::string col_label;
-		auto itc = col_label_cache_.find(col);
-		if (itc != col_label_cache_.end()) col_label = itc->second;
-		else {
-			col_label = excel_column_label(col);
-			col_label_cache_.emplace(col, col_label);
-		}
-		return col_label + std::to_string(row + 1);
-	}
-}
-
-void ScoutRenderer::render_sector_labels_grid(const DisplayMode dpm, const Planet* selected_zone, double start_x, double start_y, int cols, int rows, double grid_spacing_x_km, double grid_spacing_y_km, bool coords_are_latlon, const Camera2D &camera) {
+void ScoutRenderer::render_sector_labels_grid(const DisplayMode dpm, const Planet* selected_zone, double start_x, double start_y, int cols, int rows, double grid_spacing_x_km, double grid_spacing_y_km, bool coords_are_latlon) {
 	ImDrawList* dl = ImGui::GetBackgroundDrawList();
 	ImVec2 disp = ImGui::GetIO().DisplaySize;
 	ImFont* font = ImGui::GetFont();
-	const std::string name = selected_zone->name + ":" + display_mode_name(dpm);
+	const std::string dpm_name = display_mode_name(dpm);
+	const std::string name = std::string(selected_zone->name) + ":" + std::string(dpm_name);
 	const float font_size = 13.0f;
 
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
+	Vector2 pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
 
 	auto it1 = zone_label_cache_.find(name);
+	const ImU32  col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.25f));
 	if (it1 != zone_label_cache_.end()) {
 		std::vector<zone_label>& zone_lables = it1->second;
+		Vector2 pan_shift = pan - pan * zoom;
 		for (const auto& zl : zone_lables) {
 			// apply pan/zoom to label NDCs
-			float tndc_x = (static_cast<float>(zl.ndc_x) - pan.first) * static_cast<float>(zoom) + pan.first;
-			float tndc_y = (static_cast<float>(zl.ndc_y) - pan.second) * static_cast<float>(zoom) + pan.second;
-			float px = (tndc_x + 1.0f) * 0.5f * disp.x;
-			float py = (1.0f - ((tndc_y + 1.0f) * 0.5f)) * disp.y;
-			ImU32 col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.25f));
-			dl->AddText(font, font_size, ImVec2(px, py), col, zl.label.c_str());
+			Vector2 tndc = zl.ndc * zoom + pan_shift;
+			if (tndc.x < -1.0f || tndc.x > 1.0f || tndc.y < -1.0f || tndc.y > 1.0f) continue;
+			Vector2 disp_p = {
+				(tndc.x * 0.5f + 0.5f)  * disp.x,
+				(0.5f - tndc.y * 0.5f) * disp.y
+			};
+			dl->AddText(font, font_size, ImVec2(disp_p.x, disp_p.y), col, zl.label.c_str());
 		}
 	} else {
 		std::vector<zone_label> zone_lables{};
@@ -143,8 +110,8 @@ void ScoutRenderer::render_sector_labels_grid(const DisplayMode dpm, const Plane
 				// For celestial, a=lon,b=lat; for asteroid field a/b are X/Y so zone_point_to_ndc handles both
 				auto ndc = zone_point_to_ndc(dpm, selected_zone, a, b, abs(grid_spacing_x_km));
 				// compute transformed ndc for drawing
-				float tndc_x = (ndc.x - pan.first) * static_cast<float>(zoom) + pan.first;
-				float tndc_y = (ndc.y - pan.second) * static_cast<float>(zoom) + pan.second;
+				float tndc_x = (ndc.x - pan.x) * static_cast<float>(zoom) + pan.x;
+				float tndc_y = (ndc.y - pan.y) * static_cast<float>(zoom) + pan.y;
 				float px = (tndc_x + 1.0f) * 0.5 * disp.x;
 				float py = (1.0f - ((tndc_y + 1.0f) * 0.5f)) * disp.y;
 				std::string key = name + ":" + std::to_string(cx) + "," + std::to_string(ry) + "@" + std::to_string((int)abs(grid_spacing_x_km)) + (coords_are_latlon ? ":LONLAT" : "");
@@ -153,18 +120,11 @@ void ScoutRenderer::render_sector_labels_grid(const DisplayMode dpm, const Plane
 
 				int col_idx = cx;
 				int row_idx = ry + 1;
-				std::string col_label;
-				auto itc = col_label_cache_.find(col_idx);
-				if (itc != col_label_cache_.end()) col_label = itc->second;
-				else {
-					col_label = excel_column_label(col_idx);
-					col_label_cache_.emplace(col_idx, col_label);
-				}
+				std::string col_label = excel_column_label(col_idx);
 				label = col_label + std::to_string(row_idx);
 
 				const zone_label zl{ ndc.x, ndc.y, label };
 				zone_lables.push_back(zl);
-				ImU32 col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 0.25f));
 				dl->AddText(font, font_size, ImVec2(px, py), col, label.c_str());
 			}
 		}
@@ -172,12 +132,13 @@ void ScoutRenderer::render_sector_labels_grid(const DisplayMode dpm, const Plane
 	}
 }
 
-void ScoutRenderer::render_grid_for_zone(const DisplayMode dpm, const Planet* selected_zone, double grid_spacing_km, const Camera2D &camera) {
+void ScoutRenderer::render_grid_for_zone(const DisplayMode dpm, const Planet* selected_zone, double grid_spacing_km) {
 	if (!selected_zone) return;
 
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
-
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
+	std::vector<float> lines;
+	size_t idx = 0;
 	if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt) {
 		bbox2d box = selected_zone->bounding_box_km;
 		double minx = box.min_x;
@@ -192,116 +153,95 @@ void ScoutRenderer::render_grid_for_zone(const DisplayMode dpm, const Planet* se
 		const double start_y = std::floor(miny / grid_spacing_km) * grid_spacing_km;
 		const double end_y = std::ceil(maxy / grid_spacing_km) * grid_spacing_km;
 
-		std::vector<float> lines;
+		
 
-		lines.reserve(static_cast<size_t>((end_x - start_x) / grid_spacing_km + (end_y - start_y) / grid_spacing_km - 4) * 4);
+		lines.resize(static_cast<size_t>((end_x - start_x) / grid_spacing_km + (end_y - start_y) / grid_spacing_km - 2) * 4);
 		// vertical lines
 		for (double x = start_x + grid_spacing_km; x < end_x; x += grid_spacing_km) {
 			const auto a = zone_point_to_ndc(dpm, selected_zone, x, miny, grid_spacing_km);
 			const auto b = zone_point_to_ndc(dpm, selected_zone, x, maxy, grid_spacing_km);
 			// Buffer raw NDC; GPU will apply pan/zoom in marker shader
-			lines.push_back(a.x);
-			lines.push_back(a.y);
-			lines.push_back(b.x);
-			lines.push_back(b.y);
+			lines[idx++] = a.x;
+			lines[idx++] = a.y;
+			lines[idx++] = b.x;
+			lines[idx++] = b.y;
 		}
 		// horizontal lines
 		for (double y = start_y + grid_spacing_km; y < end_y; y += grid_spacing_km) {
 			const auto a = zone_point_to_ndc(dpm, selected_zone, minx, y, grid_spacing_km);
 			const auto b = zone_point_to_ndc(dpm, selected_zone, maxx, y, grid_spacing_km);
 			// Buffer raw NDC; GPU will apply pan/zoom in marker shader
-			lines.push_back(a.x);
-			lines.push_back(a.y);
-			lines.push_back(b.x);
-			lines.push_back(b.y);
+			lines[idx++] = a.x;
+			lines[idx++] = a.y;
+			lines[idx++] = b.x;
+			lines[idx++] = b.y;
 		}
 
-		// If bounding-box grid produced lines, draw them in gray (opaque)
-		if (!lines.empty()) {
-			glUseProgram(marker_shader_);
-			// set camera pan/zoom uniforms for grid rendering
-			if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.first, pan.second);
-			if (marker_zoom_loc_ != -1) glUniform1f(marker_zoom_loc_, static_cast<float>(zoom));
-			glBindVertexArray(marker_vao_);
-			glBindBuffer(GL_ARRAY_BUFFER, marker_vbo_);
-			glBufferData(GL_ARRAY_BUFFER, lines.size() * sizeof(float), lines.data(), GL_DYNAMIC_DRAW);
-			// gray, opaque
-			if (marker_color_loc_ != -1) {
-				glUniform4f(marker_color_loc_, 0.6f, 0.6f, 0.6f, 0.10f);
-			} else {
-				const GLint color_loc = glGetUniformLocation(marker_shader_, "u_color");
-				if (color_loc != -1) marker_color_loc_ = color_loc;
-				glUniform4f(color_loc, 0.6f, 0.6f, 0.6f, 0.10f);
-			}
-			// draw lines (thin)
-			//glLineWidth(1.0f);
-			glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(lines.size() / 2));
-			glBindVertexArray(0);
-		}
 
 		// Render sector labels for this asteroid bounding-grid
-		{
-			int cols = static_cast<int>(std::round((end_x - start_x) / grid_spacing_km));
-			int rows = static_cast<int>(std::round((end_y - start_y) / grid_spacing_km));
-				if (cols > 0 && rows > 0) {
-					render_sector_labels_grid(dpm, selected_zone, start_x, end_y, cols, rows, grid_spacing_km, -grid_spacing_km, false, camera);
-			}
+		
+		int cols = static_cast<int>(std::round((end_x - start_x) / grid_spacing_km));
+		int rows = static_cast<int>(std::round((end_y - start_y) / grid_spacing_km));
+			if (cols > 0 && rows > 0) {
+				render_sector_labels_grid(dpm, selected_zone, start_x, end_y, cols, rows, grid_spacing_km, -grid_spacing_km, false);
 		}
+		
 	}
 	if (dpm == DisplayMode::Surface) {
 		// Draw planetary lat/lon grid lines (treat grid_spacing_km as degrees)
 		const double deg_step = grid_spacing_km;
 		if (deg_step > 0.0) {
-			std::vector<float> latlon_lines;
+			lines.resize(static_cast<size_t>((360.0 / deg_step) + (180.0 / deg_step) -2) * 4);
 			// longitude lines (meridians)
 			for (double lon = -180.0 + deg_step; lon < 180.0; lon += deg_step) {
 				const auto p1 = latlon_to_ndc(-90.0, lon);
 				const auto p2 = latlon_to_ndc(90.0, lon);
-				latlon_lines.push_back(p1.x);
-				latlon_lines.push_back(p1.y);
-				latlon_lines.push_back(p2.x);
-				latlon_lines.push_back(p2.y);
+				lines[idx++] = p1.x;
+				lines[idx++] = p1.y;
+				lines[idx++] = p2.x;
+				lines[idx++] = p2.y;
 			}
 			// latitude lines (parallels)
 			for (double lat = -90.0 + deg_step; lat < 90.0; lat += deg_step) {
 				const auto p1 = latlon_to_ndc(lat, -180.0);
 				const auto p2 = latlon_to_ndc(lat, 180.0);
-				latlon_lines.push_back(p1.x);
-				latlon_lines.push_back(p1.y);
-				latlon_lines.push_back(p2.x);
-				latlon_lines.push_back(p2.y);
-			}
-
-			if (!latlon_lines.empty()) {
-				glUseProgram(marker_shader_);
-				// set camera pan/zoom uniforms for planetary grid rendering
-				if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.first, pan.second);
-				if (marker_zoom_loc_ != -1) glUniform1f(marker_zoom_loc_, static_cast<float>(zoom));
-				glBindVertexArray(marker_vao_);
-				glBindBuffer(GL_ARRAY_BUFFER, marker_vbo_);
-				// buffer raw NDC lat/lon lines; shader applies pan/zoom
-				glBufferData(GL_ARRAY_BUFFER, latlon_lines.size() * sizeof(float), latlon_lines.data(), GL_DYNAMIC_DRAW);
-				// gray and opaque; slightly thicker for planetary grid
-				if (marker_color_loc_ != -1) {
-					glUniform4f(marker_color_loc_, 0.6f, 0.6f, 0.6f, 0.25f);
-				} else {
-					const GLint color_loc2 = glGetUniformLocation(marker_shader_, "u_color");
-					if (color_loc2 != -1) marker_color_loc_ = color_loc2;
-					glUniform4f(color_loc2, 0.6f, 0.6f, 0.6f, 0.25f);
-				}
-				//glLineWidth(20.0f);
-				glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(latlon_lines.size() / 2));
-				glBindVertexArray(0);
+				lines[idx++] = p1.x;
+				lines[idx++] = p1.y;
+				lines[idx++] = p2.x;
+				lines[idx++] = p2.y;
 			}
 
 			// Render sector labels for planetary grid: start lon/lat at -180/-90
 			int cols = static_cast<int>(std::floor(360.0 / deg_step));
 			int rows = static_cast<int>(std::floor(180.0 / deg_step));
 			if (cols > 0 && rows > 0) {
-				render_sector_labels_grid(dpm, selected_zone, 90.0f, -180.0f, rows, cols, -deg_step, deg_step, true, camera);
+				render_sector_labels_grid(dpm, selected_zone, 90.0f, -180.0f, rows, cols, -deg_step, deg_step, true);
 			}
 		}
+
+		
 	}
+	if (!lines.empty()) {
+			glUseProgram(marker_shader_);
+			// set camera2d pan/zoom uniforms for planetary grid rendering
+			if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.x, pan.y);
+			if (marker_zoom_loc_ != -1) glUniform1f(marker_zoom_loc_, static_cast<float>(zoom));
+			glBindVertexArray(marker_vao_);
+			glBindBuffer(GL_ARRAY_BUFFER, marker_vbo_);
+			// buffer raw NDC lat/lon lines; shader applies pan/zoom
+			glBufferData(GL_ARRAY_BUFFER, lines.size() * sizeof(float), lines.data(), GL_DYNAMIC_DRAW);
+			// gray and opaque; slightly thicker for planetary grid
+			if (marker_color_loc_ != -1) {
+				glUniform4f(marker_color_loc_, 0.6f, 0.6f, 0.6f, 0.25f);
+			} else {
+				const GLint color_loc2 = glGetUniformLocation(marker_shader_, "u_color");
+				if (color_loc2 != -1) marker_color_loc_ = color_loc2;
+				glUniform4f(color_loc2, 0.6f, 0.6f, 0.6f, 0.25f);
+			}
+			//glLineWidth(20.0f);
+			glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(lines.size() / 2));
+			glBindVertexArray(0);
+		}
 }
 
 struct DataPoint;
@@ -442,6 +382,19 @@ GLuint ScoutRenderer::compile_shader(GLenum type, const char* src) {
 		return 0;
 	}
 	return s;
+}
+
+void ScoutRenderer::reset_grid_cache(const std::string& zone) {
+	if (zone.empty()) return;
+	std::string name = zone;
+	// Remove any cached labels for this zone
+	for (auto it = zone_label_cache_.begin(); it != zone_label_cache_.end(); ) {
+		if (it->first.find(name) != std::string::npos) {
+			it = zone_label_cache_.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 GLuint ScoutRenderer::link_program(GLuint vs, GLuint fs) {
@@ -590,39 +543,7 @@ bool ScoutRenderer::init() {
 	return true;
 }
 
-struct rgba {
-	float r, g, b, a;
-	const void overide(float r_, float g_, float b_, float a_) {
-		r = r_; g = g_; b = b_; a = a_;
-	};
-	const void overide(float r_, float g_, float b_) {
-		r = r_; g = g_; b = b_;
-	};
-	const void overide(const rgba& c) {
-		r = c.r; g = c.g; b = c.b; a = c.a;
-	};
-	const float luminance() const {
-		return 0.2126f * r + 0.7152f * g + 0.0722f * b;
-	};
-};
-
-inline rgba make_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-	return { r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f };
-}
-
-
-//rgb(183, 65, 14)
-const rgba wreck = make_rgba(183, 65, 14, 255);
-//rgb(150, 90, 50)
-const rgba cave = make_rgba(150, 90, 50, 255);
-
-//rgb(203, 58, 51)
-const rgba onyx_facility = make_rgba(212, 58, 51, 255);
-//rgb(128, 128, 128)
-const rgba qtless_location = make_rgba(128, 128, 128, 255);
-
-
-static inline void FillPointBuffer(float x, float y, std::vector<float>& buf, std::vector<float>& border_buf, rgba& colour, const DataPoint& point) {
+static inline void FillPointBuffer(float x, float y, std::vector<float>& buf, std::vector<float>& border_buf, size_t idx, rgba& colour, const DataPoint& point) {
 	colour.r = 1.0f; colour.g = 1.0f; colour.b = 1.0f; colour.a = 1.0f;
 	if (point.poi_type == PoiType::Mineral) {
 		double quality_norm = (point.quality_max - 0.0) / (1000.0 - 0.0);
@@ -660,12 +581,12 @@ static inline void FillPointBuffer(float x, float y, std::vector<float>& buf, st
 		}
 	}
 
-	buf.push_back(x);
-	buf.push_back(y);
-	buf.push_back(colour.r);
-	buf.push_back(colour.g);
-	buf.push_back(colour.b);
-	buf.push_back(colour.a);
+	buf.at(idx) = x;
+	buf.at(idx + 1) = y;
+	buf.at(idx + 2) = colour.r;
+	buf.at(idx + 3) = colour.g;
+	buf.at(idx + 4) = colour.b;
+	buf.at(idx + 5) = colour.a;
 
 	// choose border color: black if color is light, white if dark
 	const float lum = colour.luminance();
@@ -677,15 +598,15 @@ static inline void FillPointBuffer(float x, float y, std::vector<float>& buf, st
 		// dark color -> use white border
 		br = bg = bb = 0.6f;
 	}
-	border_buf.push_back(x);
-	border_buf.push_back(y);
-	border_buf.push_back(br);
-	border_buf.push_back(bg);
-	border_buf.push_back(bb);
-	border_buf.push_back(ba);
+	border_buf.at(idx) = x;
+	border_buf.at(idx + 1) = y;
+	border_buf.at(idx + 2) = br;
+	border_buf.at(idx + 3) = bg;
+	border_buf.at(idx + 4) = bb;
+	border_buf.at(idx + 5) = ba;
 }
 
-void ScoutRenderer::RenderPlanet(GLuint texture, const Planet* selected_zone, double radius_planet_km, double grid_spacing_km, const Camera2D &camera) {
+void ScoutRenderer::RenderPlanet(GLuint texture, const Planet* selected_zone, double radius_planet_km, double grid_spacing_km) {
 	if (!planet_shader_) return;
 	glUseProgram(planet_shader_);
 	// bind texture unit 0
@@ -707,7 +628,7 @@ void ScoutRenderer::RenderPlanet(GLuint texture, const Planet* selected_zone, do
 		if (box.max_x > box.min_x) cx = (box.min_x + box.max_x) * 0.5;
 		if (box.max_y > box.min_y) cy = (box.min_y + box.max_y) * 0.5;
 		// map center (0,0) in world coords -> ndc via asteriod_point_to_ndc
-		auto center_ndc = asteriod_point_to_ndc(box, grid_spacing_km, 0.0, 0.0);
+		auto center_ndc = asteroid_point_to_ndc(box, grid_spacing_km, 0.0, 0.0);
 		center_u = (center_ndc.x * 0.5f) + 0.5f;
 		center_v = (1.0f - center_ndc.y) * 0.5f;
 
@@ -731,15 +652,15 @@ void ScoutRenderer::RenderPlanet(GLuint texture, const Planet* selected_zone, do
 	}
 
 	// set planet shader uniforms (center, radius, sample v-scale for full texture)
-	// set pan/zoom uniforms for planet shader using Camera2D
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
-	if (planet_pan_ndc_loc_ != -1) glUniform2f(planet_pan_ndc_loc_, pan.first, pan.second);
+	// set pan/zoom uniforms for planet shader using camera2d2D
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
+	if (planet_pan_ndc_loc_ != -1) glUniform2f(planet_pan_ndc_loc_, pan.x, pan.y);
 	if (planet_zoom_loc_ != -1) glUniform1f(planet_zoom_loc_, static_cast<float>(zoom));
-	// compute uv pan from camera
-	auto uv_pan = camera.uvPan();
-	float uv_pan_x = uv_pan.first;
-	float uv_pan_y = uv_pan.second;
+	// compute uv pan from camera2d
+	auto uv_pan = camera2d.uvPan();
+	float uv_pan_x = uv_pan.x;
+	float uv_pan_y = uv_pan.y;
 	if (planet_uv_pan_loc_ != -1) glUniform2f(planet_uv_pan_loc_, uv_pan_x, uv_pan_y);
 	// transform planet center by uv pan/zoom so it aligns with background transform
 	// UV sampling is inverse of NDC zoom: divide by zoom.
@@ -757,44 +678,45 @@ void ScoutRenderer::RenderPlanet(GLuint texture, const Planet* selected_zone, do
 }
 
 
-std::optional<std::string> ScoutRenderer::render_map(GLuint texture,
-	const std::vector<DataPoint>& points,
-	std::optional<std::pair<float, float>> mouse_pos,
-	const std::vector<Resource>& material_catalog,
-	const Planet* selected_zone,
-	const DisplayMode dpm,
-	double grid_spacing_km,
-	const Camera2D &camera,
-	const std::unordered_set<std::string>* highlighted_materials) {
+std::optional<std::string> ScoutRenderer::render_map(const RenderMapParams& params) {
 
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
+	// Validate input
+	if (!params.points) return std::nullopt;
+
+	const GLuint texture = params.texture;
+	const auto& points = *params.points;
+	const auto mouse_pos = params.mouse_pos;
+	const auto* material_catalog = params.material_catalog;
+	const Planet* selected_zone = params.selected_zone;
+	const DisplayMode dpm = params.display_mode;
+	const double grid_spacing_km = params.grid_spacing_km;
+
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
 
 	if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Surface || dpm == DisplayMode::Celestial_Belt) {
 		// Draw textured quad. Only change active texture / bind when texture differs
 
 		if(dpm== DisplayMode::Celestial_Belt) {
 			// render top-down (north-pole) view of planet for celestial belt
-			RenderPlanet(texture, selected_zone, selected_zone ? selected_zone->planet_radius_km : 500.0, grid_spacing_km, camera);
+			RenderPlanet(texture, selected_zone, selected_zone ? selected_zone->planet_radius_km : 500.0, grid_spacing_km);
 
 			// Draw faint glow ring for asteroid belt area (if configured)
-			RenderAstroidFieldZone(selected_zone, grid_spacing_km, camera);
+			RenderAstroidFieldZone(selected_zone, grid_spacing_km);
 		}
 		else{
-			RenderBackground(texture, camera);
+			RenderBackground(texture);
 		}
-
-	
 
 		// Draw grid for the selected zone (asteroid bbox or planetary lat/lon)
 		if (selected_zone) {
-			render_grid_for_zone(dpm, selected_zone, grid_spacing_km, camera);
+			render_grid_for_zone(dpm, selected_zone, grid_spacing_km);
 		}
 		// Prepare points buffer (pos + rgba) and border buffer
 		std::vector<float> buf;
 		std::vector<float> border_buf;
-		buf.reserve(points.size() * 6);
-		border_buf.reserve(points.size() * 6);
+		buf.resize(points.size() * 6); // 2 for pos, 4 for rgba
+		border_buf.resize(points.size() * 6);
 		rgba colour = { 1.0f, 1.0f, 1.0f, 1.0f };
 		int displayed_points = 0;
 		for (const auto& point : points) {
@@ -814,20 +736,15 @@ std::optional<std::string> ScoutRenderer::render_map(GLuint texture,
 			}
 			
 			auto ndc = dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt
-				? asteriod_point_to_ndc(selected_zone->bounding_box_km, grid_spacing_km, point.coord.x, point.coord.y)
+				? asteroid_point_to_ndc(selected_zone->bounding_box_km, grid_spacing_km, point.coord.x, point.coord.y)
 				: latlon_to_ndc(latlonalt.latitude, latlonalt.longitude);
-			// If highlighted set provided and this point's material is highlighted, adjust colour/alpha
-			if (highlighted_materials && highlighted_materials->count(point.material) == 0 && !highlighted_materials->empty()) {
-				// dim non-highlighted points
-				colour.overide(colour.r * 0.25f + 0.75f * 0.25f, colour.g * 0.25f + 0.75f * 0.25f, colour.b * 0.25f + 0.75f * 0.25f, 0.35f);
-			}
 
-			FillPointBuffer(ndc.x, ndc.y, buf, border_buf, colour, point);
+			FillPointBuffer(ndc.x, ndc.y, buf, border_buf, displayed_points * 6, colour, point);
 			displayed_points++;
 		}
 
 		// Upload and draw border (one size larger)
-		RenderPointsWithBorder(border_buf, points, buf, camera);
+		RenderPointsWithBorder(border_buf, buf);
 
 		// Hover detection (CPU, same logic as before)
 		if (!mouse_pos) return std::nullopt;
@@ -845,19 +762,19 @@ std::optional<std::string> ScoutRenderer::render_map(GLuint texture,
 					continue;
 				}
 			} else if (dpm == DisplayMode::Surface) {
-				if (latlonalt.altitude > selected_zone->planet_radius_km + selected_zone->karman_line_km && point.poi_type == PoiType::Mineral) {
+				if (selected_zone->planet_radius_km > 30 && latlonalt.altitude > selected_zone->planet_radius_km + selected_zone->karman_line_km && point.poi_type == PoiType::Mineral) {
 					// skip points above the surface when in surface mode
 					continue;
 				}
 			}
 
 			auto pndc = dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt
-				? asteriod_point_to_ndc(selected_zone->bounding_box_km, grid_spacing_km, point.coord.x, point.coord.y)
+				? asteroid_point_to_ndc(selected_zone->bounding_box_km, grid_spacing_km, point.coord.x, point.coord.y)
 				: latlon_to_ndc(latlonalt.latitude, latlonalt.longitude);
 			// transform to screen space consistent with rendering
-			auto pt = camera.applyToNdc(pndc.x, pndc.y);
-			px = pt.first;
-			py = pt.second;
+			auto pt = camera2d.applyToNdc(pndc.x, pndc.y);
+			px = pt.x;
+			py = pt.y;
 			const float dx = mx - px;
 			const float dy = my - py;
 			const float dist = (dx * dx) + (dy * dy);
@@ -872,22 +789,22 @@ std::optional<std::string> ScoutRenderer::render_map(GLuint texture,
 			std::sort(closest_points.begin(), closest_points.end(), [](const auto& a, const auto& b) {
 				return a.first < b.first;
 				});
-			
-			
+
 			
 			for (size_t i = 0; i < closest_points.size(); ++i) {
 				const auto& [dist, closest_point] = closest_points[i];
 				if (closest_point->poi_type == PoiType::Mineral) {
 					// if this point is a mineral, prepend material and quality info to the tooltip
-					const auto it = std::find_if(material_catalog.begin(), material_catalog.end(), [&](const Resource& m) {
-						return m.name == closest_point->material;
+					if (material_catalog) {
+						auto it = std::find_if(material_catalog->begin(), material_catalog->end(), [&](const Resource& m) {
+							return m.name == closest_point->material;
 						});
-					if (it != material_catalog.end()) {
-						// if this material is highlighted, add a marker to the tooltip
-						const auto material_id = it != material_catalog.end() ? it->short_name : closest_point->material.substr(0, std::min<size_t>(4, closest_point->material.size()));
-						tooltip += material_id + " Quality: " + std::to_string(int(closest_point->quality_max));
-						if (closest_point->note.size() > 0)
-							tooltip += "\n" + closest_point->note;
+						if (it != material_catalog->end()) {
+							const auto material_id = it->short_name;
+							tooltip += material_id + " q" + std::to_string(int(closest_point->quality_max));
+							if (closest_point->note.size() > 0)
+								tooltip += "\n" + closest_point->note;
+						}
 					}
 				}
 				else {
@@ -897,12 +814,7 @@ std::optional<std::string> ScoutRenderer::render_map(GLuint texture,
 				if (i < closest_points.size() - 1) {
 					tooltip += "\n";
 				}
-				//auto latlonalt = closest_point->get_lat_lon_alt();
-				//auto pndc = latlon_to_ndc(latlonalt[0], latlonalt[1]);
-				//auto pt = camera.applyToNdc(pndc.first, pndc.second);
-				//auto px = pt.first;
-				//auto py = pt.second;
-				//tooltip += "\n" + std::to_string(dist) + " " + std::to_string(px) +" "+ std::to_string(py) + "\n";
+
 			}
 			return tooltip;
 		}
@@ -911,20 +823,20 @@ std::optional<std::string> ScoutRenderer::render_map(GLuint texture,
 	return std::nullopt;
 }
 
-void ScoutRenderer::RenderAstroidFieldZone(const Planet* selected_zone, double grid_spacing_km, const Camera2D &camera)
+void ScoutRenderer::RenderAstroidFieldZone(const Planet* selected_zone, double grid_spacing_km)
 {
 	if (selected_zone && (selected_zone->has_asteroid_belt || selected_zone->belt_outer_radius_km > 0.0)) {
-		auto pan = camera.getPan();
-		double zoom = camera.getZoom();
+		auto pan = camera2d.getPan();
+		double zoom = camera2d.getZoom();
 		ImDrawList* dl = ImGui::GetBackgroundDrawList();
 		ImVec2 disp = ImGui::GetIO().DisplaySize;
 		const bbox2d& box = selected_zone->bounding_box_km;
 		// compute center ndc and pixel center
-		auto center_ndc = asteriod_point_to_ndc(box, grid_spacing_km, 0.0, 0.0);
-		// transform center by camera
-		auto center_t = camera.applyToNdc(center_ndc.x, center_ndc.y);
-		float center_ndc_x_t = center_t.first;
-		float center_ndc_y_t = center_t.second;
+		auto center_ndc = asteroid_point_to_ndc(box, grid_spacing_km, 0.0, 0.0);
+		// transform center by camera2d
+		auto center_t = camera2d.applyToNdc(center_ndc.x, center_ndc.y);
+		float center_ndc_x_t = center_t.x;
+		float center_ndc_y_t = center_t.y;
 		float px = (center_ndc_x_t + 1.0f) * 0.5f * disp.x;
 		float py = (1.0f - ((center_ndc_y_t + 1.0f) * 0.5f)) * disp.y;
 
@@ -933,24 +845,24 @@ void ScoutRenderer::RenderAstroidFieldZone(const Planet* selected_zone, double g
 		double outer_km = selected_zone->belt_outer_radius_km > 0.0 ? selected_zone->belt_outer_radius_km : (std::min(box.max_x - box.min_x, box.max_y - box.min_y) * 0.45);
 
 		// center in world coords is 0,0 per design; map to NDC
-		auto center_ndc2 = asteriod_point_to_ndc(box, grid_spacing_km, 0.0, 0.0);
-		auto inner_ndc_x_pair = asteriod_point_to_ndc(box, grid_spacing_km, inner_km, 0.0);
-		auto inner_ndc_y_pair = asteriod_point_to_ndc(box, grid_spacing_km, 0.0, inner_km);
-		auto outer_ndc_x_pair = asteriod_point_to_ndc(box, grid_spacing_km, outer_km, 0.0);
-		auto outer_ndc_y_pair = asteriod_point_to_ndc(box, grid_spacing_km, 0.0, outer_km);
+		auto center_ndc2 = asteroid_point_to_ndc(box, grid_spacing_km, 0.0, 0.0);
+		auto inner_ndc_x_pair = asteroid_point_to_ndc(box, grid_spacing_km, inner_km, 0.0);
+		auto inner_ndc_y_pair = asteroid_point_to_ndc(box, grid_spacing_km, 0.0, inner_km);
+		auto outer_ndc_x_pair = asteroid_point_to_ndc(box, grid_spacing_km, outer_km, 0.0);
+		auto outer_ndc_y_pair = asteroid_point_to_ndc(box, grid_spacing_km, 0.0, outer_km);
 
-		// transform ndc radii points by camera
-		auto center_ndc2_t = camera.applyToNdc(center_ndc2.x, center_ndc2.y);
-		auto inner_x_t = camera.applyToNdc(inner_ndc_x_pair.x, inner_ndc_x_pair.y);
-		auto inner_y_t = camera.applyToNdc(inner_ndc_y_pair.x, inner_ndc_y_pair.y);
-		auto outer_x_t = camera.applyToNdc(outer_ndc_x_pair.x, outer_ndc_x_pair.y);
-		auto outer_y_t = camera.applyToNdc(outer_ndc_y_pair.x, outer_ndc_y_pair.y);
-		auto center_ndc2_tx = center_ndc2_t.first;
-		auto center_ndc2_ty = center_ndc2_t.second;
-		auto inner_ndc_x_t = inner_x_t.first;
-		auto inner_ndc_y_t = inner_y_t.second;
-		auto outer_ndc_x_t = outer_x_t.first;
-		auto outer_ndc_y_t = outer_y_t.second;
+		// transform ndc radii points by camera2d
+		auto center_ndc2_t = camera2d.applyToNdc(center_ndc2.x, center_ndc2.y);
+		auto inner_x_t = camera2d.applyToNdc(inner_ndc_x_pair.x, inner_ndc_x_pair.y);
+		auto inner_y_t = camera2d.applyToNdc(inner_ndc_y_pair.x, inner_ndc_y_pair.y);
+		auto outer_x_t = camera2d.applyToNdc(outer_ndc_x_pair.x, outer_ndc_x_pair.y);
+		auto outer_y_t = camera2d.applyToNdc(outer_ndc_y_pair.x, outer_ndc_y_pair.y);
+		auto center_ndc2_tx = center_ndc2_t.x;
+		auto center_ndc2_ty = center_ndc2_t.y;
+		auto inner_ndc_x_t = inner_x_t.x;
+		auto inner_ndc_y_t = inner_y_t.y;
+		auto outer_ndc_x_t = outer_x_t.x;
+		auto outer_ndc_y_t = outer_y_t.y;
 
 		float center_px_x = (center_ndc2_tx + 1.0f) * 0.5f * disp.x;
 		float center_px_y = (1.0f - ((center_ndc2_ty + 1.0f) * 0.5f)) * disp.y;
@@ -1000,7 +912,7 @@ void ScoutRenderer::RenderAstroidFieldZone(const Planet* selected_zone, double g
 	}
 }
 
-void ScoutRenderer::RenderBackground(GLuint texture, const Camera2D &camera)
+void ScoutRenderer::RenderBackground(GLuint texture)
 {
 	glUseProgram(quad_shader_);
 	if (!last_bound_texture_unit0_valid_ || last_bound_texture_unit0_ != texture) {
@@ -1017,14 +929,14 @@ void ScoutRenderer::RenderBackground(GLuint texture, const Camera2D &camera)
 			glUniform1i(quad_texture_loc_, 0);
 		}
 	}
-	// set pan/zoom uniforms for quad shader from Camera2D
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
-	if (quad_pan_ndc_loc_ != -1) glUniform2f(quad_pan_ndc_loc_, pan.first, pan.second);
-	// compute uv pan from ndc pan via camera
-	auto uvpan = camera.uvPan();
-	float uv_pan_x = uvpan.first;
-	float uv_pan_y = uvpan.second;
+	// set pan/zoom uniforms for quad shader from camera2d2D
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
+	if (quad_pan_ndc_loc_ != -1) glUniform2f(quad_pan_ndc_loc_, pan.x, pan.y);
+	// compute uv pan from ndc pan via camera2d
+	auto uvpan = camera2d.uvPan();
+	float uv_pan_x = uvpan.x;
+	float uv_pan_y = uvpan.y;
 	if (quad_uv_pan_loc_ != -1) glUniform2f(quad_uv_pan_loc_, uv_pan_x, uv_pan_y);
 	if (quad_zoom_loc_ != -1) glUniform1f(quad_zoom_loc_, static_cast<float>(zoom));
 	glBindVertexArray(quad_vao_);
@@ -1032,42 +944,43 @@ void ScoutRenderer::RenderBackground(GLuint texture, const Camera2D &camera)
 	glBindVertexArray(0);
 }
 
-void ScoutRenderer::RenderPointsWithBorder(std::vector<float>& border_buf, const std::vector<DataPoint>& points, std::vector<float>& buf, const Camera2D &camera)
+void ScoutRenderer::RenderPointsWithBorder(std::vector<float>& border_buf, std::vector<float>& buf)
 {
-	if (!border_buf.empty()) {
-		glUseProgram(points_shader_);
-		// set camera pan/zoom uniforms for points shader
-		auto pan = camera.getPan();
-		double zoom = camera.getZoom();
-		if (points_pan_ndc_loc_ != -1) glUniform2f(points_pan_ndc_loc_, pan.first, pan.second);
-		if (points_zoom_loc_ != -1) glUniform1f(points_zoom_loc_, static_cast<float>(zoom));
-		glBindVertexArray(points_vao_);
-		glBindBuffer(GL_ARRAY_BUFFER, points_vbo_);
-		glBufferData(GL_ARRAY_BUFFER, border_buf.size() * sizeof(float), border_buf.data(), GL_DYNAMIC_DRAW);
-		// Use cached point-size uniform location if available (fallback to query-and-cache)
-		GLint size_loc = points_point_size_loc_;
-		if (size_loc == -1) {
-			size_loc = glad_glGetUniformLocation(points_shader_, "u_point_size");
-			if (size_loc != -1)
-				points_point_size_loc_ = size_loc;
-		}
-		const float base_size = 3.0f;
-		glUniform1f(size_loc, base_size + 2.0f);
-		glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(points.size()));
-		// Draw inner points on top
-		glBufferData(GL_ARRAY_BUFFER, buf.size() * sizeof(float), buf.empty() ? nullptr : buf.data(), GL_DYNAMIC_DRAW);
-		glUniform1f(size_loc, base_size);
-		glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(points.size()));
-		glBindVertexArray(0);
+	if (border_buf.empty()) return;
+
+	glUseProgram(points_shader_);
+	// set camera2d pan/zoom uniforms for points shader
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
+	if (points_pan_ndc_loc_ != -1) glUniform2f(points_pan_ndc_loc_, pan.x, pan.y);
+	if (points_zoom_loc_ != -1) glUniform1f(points_zoom_loc_, static_cast<float>(zoom));
+	glBindVertexArray(points_vao_);
+	glBindBuffer(GL_ARRAY_BUFFER, points_vbo_);
+	glBufferData(GL_ARRAY_BUFFER, border_buf.size() * sizeof(float), border_buf.data(), GL_DYNAMIC_DRAW);
+	// Use cached point-size uniform location if available (fallback to query-and-cache)
+	GLint size_loc = points_point_size_loc_;
+	if (size_loc == -1) {
+		size_loc = glad_glGetUniformLocation(points_shader_, "u_point_size");
+		if (size_loc != -1)
+			points_point_size_loc_ = size_loc;
 	}
+	const float base_size = 3.0f;
+	glUniform1f(size_loc, base_size + 2.0f);
+	glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(border_buf.size()));
+	// Draw inner points on top
+	glBufferData(GL_ARRAY_BUFFER, buf.size() * sizeof(float), buf.empty() ? nullptr : buf.data(), GL_DYNAMIC_DRAW);
+	glUniform1f(size_loc, base_size);
+	glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(border_buf.size()));
+	glBindVertexArray(0);
+	
 }
 
-void ScoutRenderer::render_marker(float x, float y, float r, float g, float b, float a, float size, const Camera2D &camera) {
+void ScoutRenderer::render_marker(float x, float y, float r, float g, float b, float a, float size) {
 	glUseProgram(marker_shader_);
-	// set camera pan/zoom uniforms for marker shader
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
-	if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.first, pan.second);
+	// set camera2d pan/zoom uniforms for marker shader
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
+	if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.x, pan.y);
 	if (marker_zoom_loc_ != -1) glUniform1f(marker_zoom_loc_, static_cast<float>(zoom));
 	glBindVertexArray(marker_vao_);
 	float pos[2] = { x, y };
@@ -1085,54 +998,183 @@ void ScoutRenderer::render_marker(float x, float y, float r, float g, float b, f
 	glBindVertexArray(0);
 }
 
-void ScoutRenderer::render_track(const DisplayMode dpm, const std::vector<DataPoint>& track, const Planet* selected_zone, double grid_spacing_km, const Camera2D &camera) {
+
+
+void ScoutRenderer::render_track(const DisplayMode dpm, const std::vector<DataPoint>& track, const Planet* selected_zone, double grid_spacing_km, const rgba& track_color) {
 	if (track.empty()) return;
 
-	std::vector<float> pts;
-	pts.reserve(track.size() * 2);
-	for (const auto& p : track) {
-		Vector2 ndc;
+	const double segment_km = 25.0;
+
+	// helpers for spherical interpolation
+	const auto deg2rad = [](double d) { return d * (3.14159265358979323846 / 180.0); };
+	const auto rad2deg = [](double r) { return r * (180.0 / 3.14159265358979323846); };
+
+	auto latlon_to_unit = [&](double lat_deg, double lon_deg) {
+		double lat = deg2rad(lat_deg);
+		double lon = deg2rad(lon_deg);
+		double x = std::cos(lat) * std::cos(lon);
+		double y = std::cos(lat) * std::sin(lon);
+		double z = std::sin(lat);
+		return Vector3{ x, y, z };
+	};
+	auto unit_to_latlon = [&](const Vector3& v) {
+		double norm = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+		if (norm == 0.0) return std::pair<double, double>(0.0, 0.0);
+		double x = v.x / norm; double y = v.y / norm; double z = v.z / norm;
+		double lat = std::asin(std::clamp(z, -1.0, 1.0));
+		double lon = std::atan2(y, x);
+		return std::pair<double, double>(rad2deg(lat), rad2deg(lon));
+	};
+	auto central_angle_rad = [&](const Vector3& a, const Vector3& b) {
+		double dot = a.x * b.x + a.y * b.y + a.z * b.z;
+		dot = std::clamp(dot, -1.0, 1.0);
+		return std::acos(dot);
+	};
+
+	// Build expanded lat/lon or planar point list with subdivision <= segment_km
+	struct LL { double lat; double lon; double x; double y; bool is_surface; };
+	std::vector<LL> expanded;
+	expanded.reserve(track.size() * 4);
+
+	// Determine planet radius for spherical distance calculations
+	double planet_radius_km = 6371.0; // fallback Earth-like
+	if (selected_zone && selected_zone->planet_radius_km > 0.0) planet_radius_km = selected_zone->planet_radius_km;
+
+	// helper to push raw lat/lon converted from DataPoint
+	auto push_first_point = [&](const DataPoint& p) {
 		if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt) {
-			ndc = asteriod_point_to_ndc(selected_zone->bounding_box_km, grid_spacing_km, p.coord.x, p.coord.y);
+			expanded.push_back({ 0.0, 0.0, p.coord.x, p.coord.y, false });
 		} else {
-			const auto lla = p.get_lat_lon_alt();
-			ndc = latlon_to_ndc(lla.latitude, lla.longitude);
+			auto lla = p.get_lat_lon_alt();
+			expanded.push_back({ lla.latitude, lla.longitude, 0.0, 0.0, true });
 		}
-		// Buffer raw NDC; GPU will apply camera pan/zoom
-		float tx = ndc.x;
-		float ty = ndc.y;
-		pts.push_back(tx);
-		pts.push_back(ty);
+	};
+
+	push_first_point(track.front());
+
+	for (size_t i = 1; i < track.size(); ++i) {
+		const DataPoint& a = track[i - 1];
+		const DataPoint& b = track[i];
+		if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt) {
+			double dx = b.coord.x - a.coord.x; double dy = b.coord.y - a.coord.y;
+			double dist = std::sqrt(dx*dx + dy*dy);
+			int steps = static_cast<int>(std::ceil(dist / segment_km));
+			if (steps < 1) steps = 1;
+			for (int s = 1; s <= steps; ++s) {
+				double t = static_cast<double>(s) / steps;
+				double xi = a.coord.x + t * dx;
+				double yi = a.coord.y + t * dy;
+				expanded.push_back({ 0.0, 0.0, xi, yi, false });
+			}
+		} else {
+			auto la = a.get_lat_lon_alt();
+			auto lb = b.get_lat_lon_alt();
+			// convert to unit vectors
+			Vector3 ua = latlon_to_unit(la.latitude, la.longitude);
+			Vector3 ub = latlon_to_unit(lb.latitude, lb.longitude);
+			double ang = central_angle_rad(ua, ub);
+			double dist_km = ang * planet_radius_km;
+			int steps = static_cast<int>(std::ceil(dist_km / segment_km));
+			if (steps < 1) steps = 1;
+			for (int s = 1; s <= steps; ++s) {
+				double t = static_cast<double>(s) / steps;
+				// slerp
+				Vector3 vi;
+				if (ang < 1e-6) {
+					// nearly identical, lerp
+					vi.x = ua.x * (1.0 - t) + ub.x * t;
+					vi.y = ua.y * (1.0 - t) + ub.y * t;
+					vi.z = ua.z * (1.0 - t) + ub.z * t;
+				} else {
+					double sin_ang = std::sin(ang);
+					double A = std::sin((1.0 - t) * ang) / sin_ang;
+					double B = std::sin(t * ang) / sin_ang;
+					vi.x = A * ua.x + B * ub.x;
+					vi.y = A * ua.y + B * ub.y;
+					vi.z = A * ua.z + B * ub.z;
+				}
+				auto latlon = unit_to_latlon(vi);
+				expanded.push_back({ latlon.first, latlon.second, 0.0, 0.0, true });
+			}
+		}
 	}
 
-	// Draw line strip in marker shader with a distinct color
+	// Now split into drawable segments when crossing the dateline (surface only)
+	std::vector<std::vector<float>> draw_segments;
+	std::vector<float> cur_seg;
+	cur_seg.reserve(expanded.size() * 2);
+
+	auto push_latlon_to_seg = [&](std::vector<float>& seg, double lat, double lon) {
+		Vector2 ndc = latlon_to_ndc(lat, lon);
+		seg.push_back(ndc.x);
+		seg.push_back(ndc.y);
+	};
+
+	if (dpm == DisplayMode::Asteroid_Field || dpm == DisplayMode::Celestial_Belt) {
+		for (const auto& e : expanded) {
+			Vector2 ndc = asteroid_point_to_ndc(selected_zone->bounding_box_km, grid_spacing_km, e.x, e.y);
+			cur_seg.push_back(ndc.x);
+			cur_seg.push_back(ndc.y);
+		}
+		if (!cur_seg.empty()) draw_segments.push_back(std::move(cur_seg));
+	} else {
+		// surface: detect raw lon jumps > 180 and split
+		for (size_t i = 0; i < expanded.size(); ++i) {
+			const auto& e = expanded[i];
+			if (i == 0) {
+				push_latlon_to_seg(cur_seg, e.lat, e.lon);
+				continue;
+			}
+			const auto& prev = expanded[i - 1];
+			double lon1 = prev.lon; double lon2 = e.lon;
+			double dlon = lon2 - lon1;
+			if (std::abs(dlon) > 180.0) {
+				// crossing dateline
+				double lon2_adj = lon2;
+				if (dlon > 0) lon2_adj = lon2 - 360.0; else lon2_adj = lon2 + 360.0;
+				double crossing_lon = (lon1 >= 0.0) ? 180.0 : -180.0;
+				double denom = lon2_adj - lon1;
+				double t = (denom == 0.0) ? 0.5 : ((crossing_lon - lon1) / denom);
+				t = std::clamp(t, 0.0, 1.0);
+				double lat_cross = prev.lat + t * (e.lat - prev.lat);
+				// add crossing point to current seg
+				push_latlon_to_seg(cur_seg, lat_cross, crossing_lon);
+				if (!cur_seg.empty()) draw_segments.push_back(std::move(cur_seg));
+				cur_seg.clear();
+				double other_border = (crossing_lon > 0.0) ? -180.0 : 180.0;
+				push_latlon_to_seg(cur_seg, lat_cross, other_border);
+				push_latlon_to_seg(cur_seg, e.lat, e.lon);
+			} else {
+				push_latlon_to_seg(cur_seg, e.lat, e.lon);
+			}
+		}
+		if (!cur_seg.empty()) draw_segments.push_back(std::move(cur_seg));
+	}
+
+	// draw segments
 	glUseProgram(marker_shader_);
-	// set camera pan/zoom uniforms for marker shader
-	auto pan = camera.getPan();
-	double zoom = camera.getZoom();
-	if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.first, pan.second);
+	auto pan = camera2d.getPan();
+	double zoom = camera2d.getZoom();
+	if (marker_pan_ndc_loc_ != -1) glUniform2f(marker_pan_ndc_loc_, pan.x, pan.y);
 	if (marker_zoom_loc_ != -1) glUniform1f(marker_zoom_loc_, static_cast<float>(zoom));
 	glBindVertexArray(marker_vao_);
 	glBindBuffer(GL_ARRAY_BUFFER, marker_vbo_);
-	glBufferData(GL_ARRAY_BUFFER, pts.size() * sizeof(float), pts.data(), GL_DYNAMIC_DRAW);
-	// Use cached marker color uniform location if available
 	if (marker_color_loc_ != -1) {
-		// subtle blue with some transparency
-		glUniform4f(marker_color_loc_, 1.0f, 0.0f, 1.0f, 0.75f);
+		glUniform4f(marker_color_loc_, track_color.r, track_color.g, track_color.b, track_color.a);
 	} else {
 		const GLint color_loc = glGetUniformLocation(marker_shader_, "u_color");
 		if (color_loc != -1) marker_color_loc_ = color_loc;
-		glUniform4f(color_loc, 1.0f, 0.0f, 1.0f, 0.75f);
+		glUniform4f(color_loc, track_color.r, track_color.g, track_color.b, track_color.a);
 	}
-	// draw as connected line
-	glDrawArrays(GL_LINE_STRIP, 0, static_cast<GLsizei>(pts.size() / 2));
+	for (const auto& seg : draw_segments) {
+		if (seg.empty()) continue;
+		glBufferData(GL_ARRAY_BUFFER, seg.size() * sizeof(float), seg.data(), GL_DYNAMIC_DRAW);
+		glDrawArrays(GL_LINE_STRIP, 0, static_cast<GLsizei>(seg.size() / 2));
+	}
 
-	// Draw start (yellow) and end (red) markers for quick orientation
-	if (!pts.empty()) {
-		const float sx = pts[0]; const float sy = pts[1];
-		render_marker(sx, sy, 1.0f, 1.0f, 1.0f, 0.95f, 3.0f, camera);
-		//const float ex = pts[pts.size() - 2]; const float ey = pts[pts.size() - 1];
-		//render_marker(ex, ey, 1.0f, 0.0f, 1.0f, 0.95f, 3.0f);
+	// draw start marker
+	for (const auto& seg : draw_segments) {
+		if (!seg.empty()) { render_marker(seg[0], seg[1], 1.0f, 1.0f, 1.0f, 0.95f, 3.0f); break; }
 	}
 
 	glBindVertexArray(0);

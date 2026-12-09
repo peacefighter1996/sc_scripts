@@ -353,7 +353,7 @@ AppState::~AppState() {
 	if (ocr_subscription_id) {
 		// Unsubscribe from OCR results to avoid callbacks after destruction
 		// (Assumes we have access to the OCR instance here; if not, consider a more robust subscription management strategy)
-		// ocr_instance.unsubscribe(ocr_subscription_id);
+		ocr_instance->unsubscribe(ocr_subscription_id);
 	}
 	if (loaded_texture_id != 0) {
 		glDeleteTextures(1, &loaded_texture_id);
@@ -903,6 +903,7 @@ int run_scout_app() {
 	state.ocr_subscription_id = ocr_instance.subscribe([&state](const OcrResult& result) {
 		state.update_new_data_from_ocr(result);
 		});
+	state.ocr_instance = &ocr_instance;
 
 	// Timer to periodically call OCR on the current window content
 	auto ocr_timer = std::thread([&ocr_instance]() {

@@ -21,3 +21,4 @@ scout_*.zip
 vcpkg/
 watchlist*.json
 *watchlist*.csv
+images/test/ocr_displayinfo/*

@@ -1,13 +1,13 @@
 #include "data_table.h"
 #include "scout_app.h"
 #include "scout_core.h"
+#include "time_conversion.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <sstream>
-#include <ctime>
 
 PointDataTable::PointDataTable() {
 	init();
@@ -41,7 +41,8 @@ static bool matches_filters(const DataPoint& p, const std::vector<std::string>& 
 		if (std::to_string(p.id).find(filters[0]) == std::string::npos) return false;
 	}
 	if (!filters[1].empty()) {
-		if (p.time_info.find(filters[1]) == std::string::npos) return false;
+		auto t = time_conversion::parse_iso_datetime_to_epoch_milliseconds(filters[1]);
+		if (!t || p.time_info < *t) return false;
 	}
 	if (!filters[2].empty()) {
 		if (p.server.find(filters[2]) == std::string::npos) return false;
@@ -398,10 +399,10 @@ void PointDataTable::render(AppState& state) {
 
 			// Record Time (read-only, formatted from time_info)
 			ImGui::TableSetColumnIndex(1);
-			if (dp.time_info.empty()) {
+			if (dp.time_info == 0) {
 				ImGui::TextDisabled("N/A");
 			} else {
-				ImGui::Text("%s", dp.time_info.c_str());
+				ImGui::Text("%s", time_conversion::format_iso_datetime(dp.time_info, false).c_str());
 			}
 
 			// Server
@@ -806,50 +807,6 @@ void PointDataTable::render(AppState& state) {
 	ImGui::End();
 }
 
-static bool parse_patch_date(const std::string& value, int64_t& timestamp_ms) {
-	// Expecting format YYYY-MM-DDTHH:MM:SS
-	if (!(value.size() == 20 || value.size() == 23 || value.size() == 22) || value[4] != '-' || value[7] != '-' || value[10] != 'T' || value[13] != ':' || value[16] != ':') return false;
-	for (size_t i = 0; i < value.size(); ++i) {
-		if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i==19) continue;
-		if (value[i] < '0' || value[i] > '9') {
-			return false;
-		}
-	}
-	const int year = std::stoi(value.substr(0, 4));
-	const int month = std::stoi(value.substr(5, 2));
-	const int day = std::stoi(value.substr(8, 2));
-	const int hour = std::stoi(value.substr(11, 2));
-	const int minute = std::stoi(value.substr(14, 2));
-	const int second = std::stoi(value.substr(17, 2));
-	if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
-
-	std::tm local_date{};
-	local_date.tm_year = year - 1900;
-	local_date.tm_mon = month - 1;
-	local_date.tm_mday = day;
-	local_date.tm_hour = hour;
-	local_date.tm_min = minute;
-	local_date.tm_sec = second;
-	local_date.tm_isdst = -1;
-	const std::time_t seconds = std::mktime(&local_date);
-	if (seconds == static_cast<std::time_t>(-1) || local_date.tm_year != year - 1900 || local_date.tm_mon != month - 1 || local_date.tm_mday != day || local_date.tm_hour != hour || local_date.tm_min != minute || local_date.tm_sec != second) return false;
-	timestamp_ms = static_cast<int64_t>(seconds) * 1000;
-	return true;
-}
-
-static std::string unix_to_iso(int64_t timestamp_ms) {
-	const std::time_t seconds = static_cast<std::time_t>(timestamp_ms / 1000);
-	std::tm local_date{};
-#ifdef _WIN32
-	if (localtime_s(&local_date, &seconds) != 0) return {};
-#else
-	if (!localtime_r(&seconds, &local_date)) return {};
-#endif
-	char buffer[24]{};
-	if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &local_date) == 0) return {};
-	return buffer;
-}
-
 static bool input_patch_text(const char* label, std::string& value, size_t capacity, bool multiline = false) {
 	std::vector<char> buffer(std::max(capacity, value.size() + 1), '\0');
 	std::copy(value.begin(), value.end(), buffer.begin());
@@ -884,7 +841,7 @@ void PatchDateTable::render(AppState& state) {
 		patches = state.store ? state.store->load_patches() : std::vector<PatchRecord>{};
 		date_inputs.clear();
 		date_inputs.reserve(patches.size());
-		for (const auto& patch : patches) date_inputs.push_back(unix_to_iso(patch.patch_date));
+		for (const auto& patch : patches) date_inputs.push_back(time_conversion::format_iso_datetime(patch.patch_date));
 		loaded = true;
 		data_dirty = false;
 		save_message = state.store ? "Reloaded" : "Storage is unavailable";
@@ -899,7 +856,7 @@ void PatchDateTable::render(AppState& state) {
 
 	if (ImGui::BeginTable("PatchDateTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp)) {
 		ImGui::TableSetupColumn("Patch", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-		ImGui::TableSetupColumn("Date (YYYY-MM-DDTHH:MM:SS)", ImGuiTableColumnFlags_WidthFixed, 160.0f);
+		ImGui::TableSetupColumn("Date (ISO 8601)", ImGuiTableColumnFlags_WidthFixed, 160.0f);
 		ImGui::TableSetupColumn("Description");
 		ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthFixed, 70.0f);
 		ImGui::TableHeadersRow();
@@ -914,7 +871,7 @@ void PatchDateTable::render(AppState& state) {
 			if (input_patch_text("##patch_name", patch.name, 128)) data_dirty = true;
 			ImGui::PopItemWidth();
 			ImGui::TableSetColumnIndex(1);
-			char date_buffer[24]{};
+			char date_buffer[27]{};
 			std::strncpy(date_buffer, date_inputs[i].c_str(), sizeof(date_buffer) - 1);
 			ImGui::PushItemWidth(-FLT_MIN);
 			if (ImGui::InputText("##patch_date", date_buffer, sizeof(date_buffer))) {
@@ -922,9 +879,9 @@ void PatchDateTable::render(AppState& state) {
 				data_dirty = true;
 			}
 			ImGui::PopItemWidth();
-			int64_t parsed_date = 0;
-			if (!parse_patch_date(date_inputs[i], parsed_date)) ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "Invalid date");
-			else patch.patch_date = parsed_date;
+			const auto parsed = time_conversion::parse_iso_datetime_to_epoch_milliseconds(date_inputs[i]);
+			if (!parsed) ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.25f, 1.0f), "Invalid date");
+			else patch.patch_date = *parsed;
 			ImGui::TableSetColumnIndex(2);
 			ImGui::PushItemWidth(-FLT_MIN);
 			if (input_patch_text("##patch_description", patch.description, 2048, true)) data_dirty = true;
@@ -949,7 +906,7 @@ void PatchDateTable::render(AppState& state) {
 		PatchRecord patch;
 		patch.guid = uuid::generate_uuid_v4().to_string();
 		patches.insert(patches.begin(), std::move(patch));
-		date_inputs.insert(date_inputs.begin(), unix_to_iso(static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count())));
+		date_inputs.insert(date_inputs.begin(), time_conversion::format_iso_datetime(time_conversion::now_epoch_milliseconds(), false));
 		data_dirty = true;
 	}
 	ImGui::SameLine();
@@ -958,10 +915,12 @@ void PatchDateTable::render(AppState& state) {
 	if (ImGui::Button("Save Changes")) {
 		bool valid_dates = true;
 		for (size_t i = 0; i < patches.size(); ++i) {
-			if (!parse_patch_date(date_inputs[i], patches[i].patch_date)) {
+			const auto parsed = time_conversion::parse_iso_datetime_to_epoch_milliseconds(date_inputs[i]);
+			if (!parsed) {
 				valid_dates = false;
 				break;
 			}
+			patches[i].patch_date = *parsed;
 		}
 		if (!valid_dates) {
 			save_message = "Fix invalid dates before saving";

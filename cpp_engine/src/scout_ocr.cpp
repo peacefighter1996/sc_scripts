@@ -246,8 +246,8 @@ namespace {
     std::vector<float>& extract_characters_rtl(const void* pixels_void, int width, int height, std::vector<float>& out_samples) {
 
         const auto bgra = reinterpret_cast<const std::uint8_t*>(pixels_void);
-        const int start_y = 30;
-        const int end_y = 44;
+        const int start_y = 43;
+        const int end_y = 57;
         const int start_x = std::max(0, width - 1000);
         const int end_x = std::max(start_x, width - 4);
         const int text_width = end_x - start_x;

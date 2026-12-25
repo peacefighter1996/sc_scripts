@@ -99,6 +99,7 @@ struct AppState {
 	std::vector<Resource> material_catalog;
 	std::unique_ptr<IStore> store;
 	std::unique_ptr<ISyncService> sync_service;
+	ScoutOcr* ocr_instance{ nullptr };
 	ScoutOcr::SubscriptionId ocr_subscription_id;
 
 	Vector3 position{ 0.0, 0.0, 0.0 };
@@ -155,7 +156,7 @@ struct AppState {
 	TravelLog travel_log;
 	bool travel_log_active{ false };
 	bool travel_log_disabled_due_to_qt{ false };
-
+	
 	// Navigation route: an ordered list of waypoints (DataPoint) for route following
 	std::vector<DataPoint> nav_route;
 	// Index of the current active waypoint within nav_route

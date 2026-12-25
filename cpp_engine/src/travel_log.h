@@ -50,7 +50,6 @@ struct TravelLog {
     std::vector<DataPoint> get_tracked_points_copy() const;
 
 private:
-    std::string iso_time_from_epoch_s(double epoch_s) const;
 
     // Internal helpers that assume mutex_ is already held
     void persist_locked(const std::filesystem::path& full_path);
@@ -68,8 +67,8 @@ private:
 	DataPoint* last_point_ = nullptr;
     mutable std::mutex mutex_;
     int next_id_ = 1;
-    double start_time_s_ = 0.0;
-    double last_time_s_ = 0.0;
+    int64_t start_time_ms_ = 0;
+    int64_t last_time_ms_ = 0;
     //double last_x_ = 0.0, last_y_ = 0.0, last_z_ = 0.0;
 	Vector3 last_pos_ = { 0.0, 0.0, 0.0 };
     double last_speed_mps_ = 0.0;

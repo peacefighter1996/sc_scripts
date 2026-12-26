@@ -71,6 +71,13 @@ Equivalent explicit command:
 .\build_app\Release\scout_engine.exe app
 ```
 
+Unhandled C++ exceptions that reach the main thread are appended to
+`data/crash_reports.log` in the same data directory used by the app. The report
+includes the UTC time and exception message, but not a stack trace. Exceptions
+handled elsewhere, exceptions escaping worker threads, and native crashes such
+as access violations are not covered. Review the report for sensitive
+information before sharing it.
+
 ## Commands
 
 ```powershell

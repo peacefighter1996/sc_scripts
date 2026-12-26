@@ -17,6 +17,7 @@ static const int kMinQuality = 0;
 static const int kMaxQuality = 1000;
 
 int run_scout_app();
+std::filesystem::path detect_repo_root();
 
 void GetDistanceAndText(const AppState &state, const DataPoint &wp, double &dist_km, std::string &wp_direction_text, bool include_velocity = true);
 

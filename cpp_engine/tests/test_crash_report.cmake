@@ -1,0 +1,41 @@
+file(MAKE_DIRECTORY "${TEST_DIR}/data")
+file(WRITE "${TEST_DIR}/data/label_map.json" "{}")
+file(REMOVE "${TEST_DIR}/data/crash_reports.log")
+file(COPY "${ENGINE}" DESTINATION "${TEST_DIR}")
+get_filename_component(engine_dir "${ENGINE}" DIRECTORY)
+get_filename_component(engine_name "${ENGINE}" NAME)
+file(GLOB runtime_dlls "${engine_dir}/*.dll")
+file(COPY ${runtime_dlls} DESTINATION "${TEST_DIR}")
+set(test_engine "${TEST_DIR}/${engine_name}")
+
+execute_process(COMMAND "${test_engine}" unknown-test-command
+	WORKING_DIRECTORY "${TEST_DIR}" RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+if(NOT result EQUAL 2 OR EXISTS "${TEST_DIR}/data/crash_reports.log")
+	message(FATAL_ERROR "Normal command error unexpectedly generated a crash report: ${result}")
+endif()
+
+foreach(run RANGE 1 2)
+	execute_process(COMMAND "${test_engine}" predict-labels-onnx unused -1
+		WORKING_DIRECTORY "${TEST_DIR}" RESULT_VARIABLE result ERROR_VARIABLE error)
+	if(NOT result EQUAL 1 OR NOT error MATCHES "Crash report saved to:")
+		message(FATAL_ERROR "Unhandled exception was not reported: ${result} ${error}")
+	endif()
+endforeach()
+
+file(READ "${TEST_DIR}/data/crash_reports.log" report)
+string(REGEX MATCHALL "Time \\(UTC\\): [0-9T:Z-]+" timestamps "${report}")
+string(REGEX MATCHALL "Unhandled exception: [^\n]+" exceptions "${report}")
+list(LENGTH timestamps timestamp_count)
+list(LENGTH exceptions exception_count)
+if(NOT timestamp_count EQUAL 2 OR NOT exception_count EQUAL 2)
+	message(FATAL_ERROR "Expected two appended exception reports: ${report}")
+endif()
+
+file(REMOVE "${TEST_DIR}/data/crash_reports.log")
+file(MAKE_DIRECTORY "${TEST_DIR}/data/crash_reports.log")
+execute_process(COMMAND "${test_engine}" predict-labels-onnx unused -1
+	WORKING_DIRECTORY "${TEST_DIR}" RESULT_VARIABLE result ERROR_VARIABLE error)
+if(NOT result EQUAL 1 OR NOT error MATCHES "Failed to open crash report:")
+	message(FATAL_ERROR "Report write failure was not surfaced: ${result} ${error}")
+endif()
+file(REMOVE_RECURSE "${TEST_DIR}/data/crash_reports.log")

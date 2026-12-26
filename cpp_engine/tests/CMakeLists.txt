@@ -17,3 +17,11 @@ target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src
 target_link_libraries(unit_tests PRIVATE scout_core_lib)
 
 add_test(NAME UnitTests COMMAND unit_tests)
+
+if(SCOUT_BUILD_APP)
+	add_test(NAME crash_report_tests
+		COMMAND ${CMAKE_COMMAND}
+			"-DENGINE=$<TARGET_FILE:scout_engine>"
+			"-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/crash_report_test_$<CONFIG>"
+			-P "${CMAKE_CURRENT_SOURCE_DIR}/test_crash_report.cmake")
+endif()

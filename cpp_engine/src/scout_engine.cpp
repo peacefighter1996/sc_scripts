@@ -2,8 +2,11 @@
 #include "scout_core.h"
 #include "point_store_csv.h"
 #include "starmap_poi.h"
+#include "time_conversion.h"
 
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <filesystem>
 #include <cstdint>
 #include <iostream>
@@ -60,7 +63,7 @@ static std::string sanitize_json_content(const std::string& input) {
 	return out;
 }
 
-int main(int argc, char** argv) {
+static int run_engine(int argc, char** argv) {
 	if (argc < 2) {
 		return run_scout_app();
 	}
@@ -371,6 +374,44 @@ int main(int argc, char** argv) {
 
 	std::cerr << "unknown command: " << command << '\n';
 	return 2;
+}
+
+static void report_unhandled_exception(const char* message) {
+	std::cerr << "Unhandled exception: " << message << '\n';
+	try {
+		const auto data_dir = detect_repo_root() / "data";
+		std::filesystem::create_directories(data_dir);
+		const auto report_path = data_dir / "crash_reports.log";
+		std::ofstream report(report_path, std::ios::app);
+		if (!report) {
+			std::cerr << "Failed to open crash report: " << report_path << '\n';
+			return;
+		}
+		report << "Time (UTC): " << time_conversion::format_iso_datetime(std::chrono::system_clock::now())
+			<< "\nUnhandled exception: " << message << "\n\n";
+		report.close();
+		if (!report) {
+			std::cerr << "Failed to write crash report: " << report_path << '\n';
+			return;
+		}
+		std::cerr << "Crash report saved to: " << report_path << '\n';
+	}
+	catch (const std::exception& error) {
+		std::cerr << "Failed to write crash report: " << error.what() << '\n';
+	}
+}
+
+int main(int argc, char** argv) {
+	try {
+		return run_engine(argc, argv);
+	}
+	catch (const std::exception& error) {
+		report_unhandled_exception(error.what());
+	}
+	catch (...) {
+		report_unhandled_exception("Unknown non-standard C++ exception");
+	}
+	return 1;
 }
 
 int dbimport_starmap(std::string &db_path, std::string &jsonpath, bool &retFlag)

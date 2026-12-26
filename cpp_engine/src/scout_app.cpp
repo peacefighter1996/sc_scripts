@@ -350,11 +350,6 @@ planets_dir(repo_root / "images" / "planets")
 
 
 AppState::~AppState() {
-	if (ocr_subscription_id) {
-		// Unsubscribe from OCR results to avoid callbacks after destruction
-		// (Assumes we have access to the OCR instance here; if not, consider a more robust subscription management strategy)
-		ocr_instance->unsubscribe(ocr_subscription_id);
-	}
 	if (loaded_texture_id != 0) {
 		glDeleteTextures(1, &loaded_texture_id);
 	}
@@ -893,17 +888,16 @@ int run_scout_app() {
 		return 1;
 	}
 
-	AppState state;
-
 	auto root_location = detect_repo_root();
 	auto onnx_model_path = root_location / "data" / "best_pareto_model.onnx";
 	auto label_map_path = root_location / "data" / "label_map.json";
+	// OCR must be destroyed before the state captured by its callback.
+	AppState state;
 	ScoutOcr ocr_instance(onnx_model_path, label_map_path);
 	// Register OCR callback to push results into AppState queue
-	state.ocr_subscription_id = ocr_instance.subscribe([&state](const OcrResult& result) {
+	ocr_instance.subscribe([&state](const OcrResult& result) {
 		state.update_new_data_from_ocr(result);
 		});
-	state.ocr_instance = &ocr_instance;
 
 	// Timer to periodically call OCR on the current window content
 	auto ocr_timer = std::thread([&ocr_instance]() {
@@ -1193,20 +1187,14 @@ int run_scout_app() {
 					};
 				}
 
-				{
-					// Button opens a modal popup for selecting resource for the new record
-					std::string rec_button = std::string("Resource Record: ") + state.new_data.material;
-					if (ImGui::Button(rec_button.c_str())) {
-						ImGui::OpenPopup("ResourceRecordSelectPopup");
-					}
-
-					if (ImGui::BeginPopupModal("ResourceRecordSelectPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-						popup_filter(state.resource_record_filter_text, state.popup_selected_item, state.resource_filter_materials, state.new_data.material, [&](const std::string& selected) {
-							state.new_data.material = selected;
-							push_recent_resource(state, selected);
-						});
-					}
-				}
+				
+				ImGui::InputDouble("X", &input_x);
+				ImGui::InputDouble("Y", &input_y);
+				ImGui::InputDouble("Z", &input_z);
+				state.new_data.coord.x = input_x;
+				state.new_data.coord.y = input_y;
+				state.new_data.coord.z = input_z;
+				
 
 				// Recent resources for quick selection when adding a new point
 				if (!state.recent_resources.empty()) {
@@ -1222,14 +1210,30 @@ int run_scout_app() {
 					}
 				}
 
-				ImGui::InputDouble("X", &input_x);
-				ImGui::InputDouble("Y", &input_y);
-				ImGui::InputDouble("Z", &input_z);
-				state.new_data.coord.x = input_x;
-				state.new_data.coord.y = input_y;
-				state.new_data.coord.z = input_z;
+				{
+					// Button opens a modal popup for selecting resource for the new record
+					std::string rec_button = std::string("Resource Record: ") + state.new_data.material;
+					if (ImGui::Button(rec_button.c_str())) {
+						ImGui::OpenPopup("ResourceRecordSelectPopup");
+					}
+
+					if (ImGui::BeginPopupModal("ResourceRecordSelectPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+						popup_filter(state.resource_record_filter_text, state.popup_selected_item, state.resource_filter_materials, state.new_data.material, [&](const std::string& selected) {
+							state.new_data.material = selected;
+							push_recent_resource(state, selected);
+						});
+					}
+				}
+
+
 				ImGui::InputInt("Quality Min", &state.new_data.quality_min);
 				ImGui::InputInt("Quality Max", &state.new_data.quality_max);
+				const bool disable_due_to_all_resources = state.resource_filter_materials.empty() || state.new_data.material == "All";
+				
+
+				if (start_disabled_due_to_server || disable_due_to_all_resources) {
+					ImGui::BeginDisabled();
+				}
 
 				if (ImGui::Button("Add Point")) {
 					DataPoint new_point;
@@ -1289,6 +1293,10 @@ int run_scout_app() {
 					}
 					state.filter_points();
 				}
+				
+				if (start_disabled_due_to_server) {
+					ImGui::EndDisabled();
+				}	
 				ImGui::SameLine();
 				if (ImGui::Button("Add Qualityless")) {
 					DataPoint new_point;
@@ -1343,6 +1351,22 @@ int run_scout_app() {
 					state.filter_points();
 				}
 				ImGui::EndTabItem();
+
+				if (start_disabled_due_to_server || disable_due_to_all_resources) {
+					ImGui::BeginDisabled();
+				}
+				if (start_disabled_due_to_server || disable_due_to_all_resources) {
+					ImGui::Text("Adding new point is disabled:");
+				}
+				if (start_disabled_due_to_server) {
+					ImGui::Text("- Server can't be All.");
+				}
+				if (disable_due_to_all_resources) {
+					ImGui::Text("- Resource can't be All.");
+				}
+				if (start_disabled_due_to_server || disable_due_to_all_resources) {
+					ImGui::EndDisabled();
+				}
 			}
 			// ImGui::EndTabItem();
 
@@ -2330,8 +2354,10 @@ int run_scout_app() {
 		}
 
 	}
-	// Signal the OCR thread to stop and wait for it to finish before exiting
+	// Stop scheduling work before waiting for the last OCR request.
 	ocr_instance.stop_and_wait();
+	ocr_timer.join();
+
 
 
 	ImGui_ImplOpenGL3_Shutdown();
@@ -2343,8 +2369,6 @@ int run_scout_app() {
 
 	state.finalize();
 
-
-	ocr_timer.join();
 
 	return 0;
 }

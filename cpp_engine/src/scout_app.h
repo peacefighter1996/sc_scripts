@@ -99,8 +99,6 @@ struct AppState {
 	std::vector<Resource> material_catalog;
 	std::unique_ptr<IStore> store;
 	std::unique_ptr<ISyncService> sync_service;
-	ScoutOcr* ocr_instance{ nullptr };
-	ScoutOcr::SubscriptionId ocr_subscription_id;
 
 	Vector3 position{ 0.0, 0.0, 0.0 };
 	Vector3 velocity{ 0.0, 0.0, 0.0 };
@@ -150,6 +148,7 @@ struct AppState {
 	bool data_form_active{ false };
 	bool planets_form_active{ false };
 	bool patch_date_form_active{ false };
+	
 	std::chrono::steady_clock::time_point last_location_toggle{ std::chrono::steady_clock::now() };
 
 	// Travel Log (separate from the main data system)
@@ -163,7 +162,6 @@ struct AppState {
 	int nav_route_index{ 0 };
 	// Whether the nav route is active and should be shown on the UI
 	bool nav_route_active{ false };
-
 	// OCR results pushed from worker thread are stored here for main-thread processing
 	std::mutex ocr_mutex;
 	std::vector<OcrResult> ocr_results;

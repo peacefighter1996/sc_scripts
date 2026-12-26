@@ -1,0 +1,29 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Scout Engine (Release)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}\\cpp_engine\\build_app\\Release\\scout_engine.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}\\cpp_engine",
+            "environment": [],
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build Scout Engine (Release)"
+        },
+        {
+            "name": "Scout Engine (Debug)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}\\cpp_engine\\build_app\\Debug\\scout_engine.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}\\cpp_engine",
+            "environment": [],
+            "console": "integratedTerminal",
+            "preLaunchTask": "Build Scout Engine (Debug)"
+        }
+    ]
+}

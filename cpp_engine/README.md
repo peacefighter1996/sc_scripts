@@ -22,6 +22,18 @@ cmake --build build_app --config Release
 
 This build fetches `glfw` and `imgui` automatically and links against the local ONNX Runtime SDK.
 
+### Build and run in VS Code
+
+Open the repository root in VS Code with the Microsoft C/C++ extension installed.
+Select **Scout Engine (Release)** in Run and Debug and press F5 (or Ctrl+F5
+to run without debugging). VS Code configures and builds the app first;
+Ctrl+Shift+B runs the Release build without launching it. Select **Scout Engine
+(Debug)** for a Debug build and more useful debugging symbols.
+
+CMake must be on PATH, and the Visual Studio 2022 C++ build tools and Windows
+SDK must be installed. The Visual Studio IDE does not need to be open. The
+task uses the existing `build_app` CMake cache, including any ONNX settings.
+
 ### Minimal CLI-only build
 
 ```powershell

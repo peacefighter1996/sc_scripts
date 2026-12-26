@@ -10,7 +10,10 @@ build/
 builds/
 build_*/
 third_party/
-.vscode/
+.github/agents/
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
 .vs/
 *.pt
 runs/

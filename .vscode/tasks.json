@@ -37,6 +37,39 @@
             "dependsOn": "Configure Scout Engine",
             "problemMatcher": "$msCompile",
             "group": "build"
+        },
+        {
+            "label": "Configure Scout Engine Tests",
+            "type": "process",
+            "command": "cmake",
+            "args": ["-S", ".", "-B", "build_test", "-G", "Visual Studio 17 2022", "-DSCOUT_BUILD_TESTS=ON", "-DSCOUT_BUILD_APP=OFF"],
+            "options": {
+                "cwd": "${workspaceFolder}\\cpp_engine"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build Scout Engine Tests",
+            "type": "process",
+            "command": "cmake",
+            "args": ["--build", "build_test", "--config", "Release", "--target", "test_local_hasher", "test_time_conversion", "unit_tests"],
+            "options": {
+                "cwd": "${workspaceFolder}\\cpp_engine"
+            },
+            "dependsOn": "Configure Scout Engine Tests",
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "Run Scout Engine Tests",
+            "type": "process",
+            "command": "ctest",
+            "args": ["--test-dir", "build_test", "-C", "Release", "--output-on-failure", "--no-tests=error"],
+            "options": {
+                "cwd": "${workspaceFolder}\\cpp_engine"
+            },
+            "dependsOn": "Build Scout Engine Tests",
+            "problemMatcher": [],
+            "group": "test"
         }
     ]
 }

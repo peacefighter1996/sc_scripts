@@ -34,6 +34,10 @@ CMake must be on PATH, and the Visual Studio 2022 C++ build tools and Windows
 SDK must be installed. The Visual Studio IDE does not need to be open. The
 task uses the existing `build_app` CMake cache, including any ONNX settings.
 
+To run the C++ tests, select **Tasks: Run Task** and choose **Run Scout Engine
+Tests**. It configures and builds the test targets in `build_test` before
+running them.
+
 ### Minimal CLI-only build
 
 ```powershell
